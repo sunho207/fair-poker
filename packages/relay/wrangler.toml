@@ -1,0 +1,25 @@
+# Fair Poker relay. `npm run dev` runs it locally; `npm run deploy` publishes it.
+name = "fairpoker-relay"
+main = "src/worker.ts"
+compatibility_date = "2026-10-01"
+
+[[durable_objects.bindings]]
+name = "TABLES"
+class_name = "TableRoom"
+
+# SQLite-backed Durable Objects are the ones on Cloudflare's free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TableRoom"]
+
+# The web origins allowed to connect (comma-separated); localhost is always allowed (a self-served
+# release bundle).
+[vars]
+ALLOWED_ORIGINS = "https://sunho207.github.io"
+
+# Voice commands: ElevenLabs tokens per visitor (by IP) per minute. The API key is a secret:
+#   wrangler secret put ELEVENLABS_API_KEY
+[[ratelimits]]
+name = "STT_LIMIT"
+namespace_id = "1001"
+simple = { limit = 6, period = 60 }

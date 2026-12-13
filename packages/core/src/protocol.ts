@@ -1,0 +1,962 @@
+import { type Card, fullDeck } from './cards.js';
+import type { RelayRecord, SignedEnvelope } from './chain.js';
+import { evaluate } from './evaluator.js';
+import { apply, createTable, eligibleSeats, handInProgress, legalActions, validateConfig } from './engine.js';
+import { type CryptoRequest, type CryptoVerdict, NeedCrypto } from './cardcrypto.js';
+import { canonicalize, hashOf } from './sig.js';
+import type { Action, EngineEvent, HandResult, TableConfig, TableState } from './types.js';
+
+/**
+ * The table protocol: every client replays the same relay records through `applyRecord`, so every
+ * client reaches the same state without trusting anyone else's view of the game.
+ *
+ * Records reach this module only after `Chain` has checked them (relay signature, links, time, seat
+ * signatures), so here every envelope is known to come from its `pub`. This module decides what each
+ * record means for the game (spec: Record classification):
+ *
+ * 1. Equivocation: a second, different envelope from the same seat for the same decision → FAULT.
+ * 2. `base`: an action or shuffle must name the record that opened the decision it answers → else IGNORE.
+ * 3. Authorization: out of turn, not seated, illegal amount… → IGNORE.
+ * 4. Otherwise APPLY.
+ *
+ * Cards: mental poker (spec M5), always. Nobody ever holds the deck: each player sends a hand key,
+ * shuffles in turn with a proof, and every card is opened by players' reveal tokens (shares); proofs
+ * are checked through `CryptoRequest`s (see cardcrypto.ts). There is no other way to deal: a table
+ * must be created as a mental poker table, and a deck sent in the clear is never accepted.
+ *
+ * Deterministic: no clock, no randomness. Time enters only through records' `ts`.
+ */
+
+export const PROTOCOL_VERSION = 2;
+
+/** Time between one hand ending and the next shuffle (relay time). */
+export const DEFAULT_NEXT_HAND_MS = 5000;
+/** Time between the host starting the game and the first shuffle. */
+export const FIRST_HAND_MS = 1200;
+
+export interface Bodies {
+  /** First record of a table: its settings, the relay's key, and optionally a hand record to resume from. */
+  CREATE: {
+    name: string;
+    config: TableConfig;
+    relayPub: string;
+    nextHandMs?: number;
+    resume?: Resume;
+    readyCheck?: boolean;
+    /** Mental poker (M5), the only way cards are dealt. A CREATE without it is ignored. */
+    cards: 'mental';
+  };
+  /** Take a seat. */
+  JOIN: { name: string; seat: number };
+  /** Host only: start dealing. */
+  START: Record<string, never>;
+  /**
+   * Clear tables: the shuffler's deck for the next hand. Mental tables: this seat's shuffle pass,
+   * the re-masked deck and its Bayer–Groth proof (base64url, arkworks compressed).
+   */
+  SHUFFLE: { deck: Card[] } | { deck: string; proof: string };
+  /** Mental: this seat's hand key and ownership proof (base64url), bound to the hand's context. */
+  HAND_KEY: { publicKey: string; proof: string };
+  /** Mental: reveal tokens (decryption shares) with DLEQ proofs for exactly the positions owed now. */
+  SHARE: { tokens: { position: number; token: string; proof: string }[] };
+  /** Mental, showdown: decline to show (the same decision as a showdown SHARE). */
+  MUCK: Record<string, never>;
+  ACT: { action: Action };
+  SIT_OUT: Record<string, never>;
+  BACK: Record<string, never>;
+  REBUY: Record<string, never>;
+  LEAVE: Record<string, never>;
+  /** A receipt: this seat agrees on the hand record with this hash. */
+  SIGN_HAND: { hand: number; hash: string };
+  /** Ready check tables: this seat is ready for hand `hand` (the next one). */
+  READY: { hand: number };
+  /** Ready check tables, host only: deal now, sitting out whoever isn't ready (at least two are). */
+  DEAL_NOW: Record<string, never>;
+  /** Host only: end the game. A hand in progress is played out; no more are dealt. */
+  END: Record<string, never>;
+}
+
+/** What one player brought to the table and took away, for settling up. By key. */
+export interface LedgerEntry {
+  name: string;
+  /** Chips bought: each seat taken (the starting stack, or a resumed stack) and each rebuy's top-up. */
+  bought: number;
+  /** Chips taken away by leaving the table. */
+  cashed: number;
+  /** Chips in front of them now (0 once they've left). */
+  stack: number;
+}
+
+/** A player's result: what they have (cashed out and in front of them) less what they bought. */
+export function ledgerNet(e: LedgerEntry): number {
+  return e.cashed + e.stack - e.bought;
+}
+
+/**
+ * Who pays whom to settle up: the fewest payments, largest first, from those down to those up.
+ * Amounts are chips; nets must sum to zero (they do: chips only move between players).
+ */
+export function settle(ledger: Record<string, LedgerEntry>): { from: string; to: string; amount: number }[] {
+  const down = Object.entries(ledger).map(([pub, e]) => ({ pub, left: -ledgerNet(e) })).filter((x) => x.left > 0).sort((a, b) => b.left - a.left || (a.pub < b.pub ? -1 : 1));
+  const up = Object.entries(ledger).map(([pub, e]) => ({ pub, left: ledgerNet(e) })).filter((x) => x.left > 0).sort((a, b) => b.left - a.left || (a.pub < b.pub ? -1 : 1));
+  const out: { from: string; to: string; amount: number }[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < down.length && j < up.length) {
+    const amount = Math.min(down[i]!.left, up[j]!.left);
+    out.push({ from: down[i]!.pub, to: up[j]!.pub, amount });
+    down[i]!.left -= amount;
+    up[j]!.left -= amount;
+    if (down[i]!.left === 0) i++;
+    if (up[j]!.left === 0) j++;
+  }
+  return out;
+}
+
+export type MsgType = keyof Bodies;
+
+/** What a seat signs. */
+export interface Envelope<T extends MsgType = MsgType> {
+  v: typeof PROTOCOL_VERSION;
+  table: string;
+  /** Hand number this envelope is about (the next hand for SHUFFLE). */
+  hand: number;
+  /** Hash of the record this builds on: the one that opened the decision, for ACT and SHUFFLE. */
+  base: string;
+  /** Sender's Ed25519 public key (base64url): their identity at the table. */
+  pub: string;
+  type: T;
+  body: Bodies[T];
+}
+
+/**
+ * What every client computes when a hand ends. Its hash is the hand's receipt: each seat signs it
+ * (SIGN_HAND), and the next hand record links to it, so a session's hands form one chain.
+ */
+export interface HandRecord {
+  v: 1;
+  table: string;
+  hand: number;
+  /** Hash of the previous hand record ('' for a new table's first hand). */
+  prev: string;
+  /** Hash of the record that ended the hand. */
+  last: string;
+  outcome: HandResult['outcome'];
+  reason: string | null;
+  /** Seats at fault (FORFEIT/VOID). */
+  faults: number[];
+  pots: { amount: number; winners: { seat: number; amount: number }[] }[];
+  /** Every seated player's stack after the hand, with the key they play under. */
+  stacks: { seat: number; pub: string; name: string; stack: number }[];
+}
+
+/** Starting a table from another session's last hand record (spec: Settlement and resuming). */
+export interface Resume {
+  record: HandRecord;
+  /** SIGN_HAND envelopes for it: who agreed to this record. */
+  receipts: SignedEnvelope[];
+}
+
+/** What the table is waiting for, and until when. */
+export type Wait =
+  | {
+      kind: 'turn';
+      seat: number;
+      /** Seq, hash and ts of the record that opened this decision. */
+      anchor: number;
+      anchorHash: string;
+      since: number;
+      deadline: number;
+      key: string;
+    }
+  /** Mental: the next hand starts with the first hand key sent at or after `readyAt`. */
+  | { kind: 'start'; hand: number; anchor: number; anchorHash: string; since: number; readyAt: number; deadline: number; key: string }
+  /** Mental: seats still to send a hand key; one seat's shuffle pass; seats owing shares; a seat to show or muck. */
+  | { kind: 'keys'; hand: number; seats: number[]; anchor: number; anchorHash: string; since: number; deadline: number; key: string }
+  | { kind: 'pass'; hand: number; seat: number; anchor: number; anchorHash: string; since: number; deadline: number; key: string }
+  | {
+      kind: 'shares';
+      hand: number;
+      /** Seat → the positions it owes now; only seats that haven't sent them. */
+      owed: Record<number, number[]>;
+      anchor: number;
+      anchorHash: string;
+      since: number;
+      deadline: number;
+      key: string;
+    }
+  | { kind: 'show'; hand: number; seat: number; positions: number[]; anchor: number; anchorHash: string; since: number; deadline: number; key: string };
+
+/** A mental hand's public crypto state. */
+export interface MentalHand {
+  hand: number;
+  /** Accepted hand keys in order: a seat's index here is its ziffle player index. */
+  keys: { seat: number; publicKey: string }[];
+  /** Shuffle passes accepted; seat `order[passes]` shuffles next. */
+  passes: number;
+  /** Seats dealt in, from left of the button: the shuffle order, and the deal order. */
+  order: number[];
+  /** Seats that have sent the shares owed in the current phase (keyed by phase). */
+  shared: Record<string, number[]>;
+}
+
+export interface ProtocolState {
+  tableId: string;
+  name: string;
+  /** Creator's key; null until CREATE. */
+  host: string | null;
+  /** The relay's key, as the host recorded it at creation. */
+  relayPub: string | null;
+  started: boolean;
+  nextHandMs: number;
+  /**
+   * Ready check: after the first hand, the next one is dealt only once every seat that would be
+   * dealt in has sent READY for it (time to talk between hands).
+   */
+  readyCheck: boolean;
+  /** Keys ready for the next hand. Cleared when it is dealt. */
+  ready: string[];
+  /** Mental: the current hand's keys, passes and shares. */
+  mh: MentalHand | null;
+  table: TableState;
+  /** Sender key per seat. */
+  pubs: (string | null)[];
+  wait: Wait | null;
+  /** Hand records so far, oldest first, with their hashes. */
+  handRecords: { hash: string; record: HandRecord }[];
+  /** Hash of the last hand record (the next one's `prev`). */
+  lastHandHash: string;
+  /** Receipts: per hand number, the keys that signed the matching hand record. */
+  receipts: Record<number, string[]>;
+  /** Signed bodies by (type, sender, decision), to catch equivocation. Pruned as hands go by. */
+  signed: Record<string, { hand: number; body: string }>;
+  /** Resumed table: stacks to restore, by key. */
+  resume: Record<string, { seat: number; stack: number }> | null;
+  /** The relay misbehaved: the table stops here. */
+  halted: string | null;
+  /** The host ended the game: no more hands are dealt (one in progress is played out). */
+  ending: boolean;
+  /** Buy-ins, cash-outs and stacks by key, for settling up. */
+  ledger: Record<string, LedgerEntry>;
+  lastSeq: number;
+  lastTs: number;
+}
+
+export type Outcome = 'APPLY' | 'IGNORE' | 'FAULT';
+
+/** One engine event and the state after it: clients play these back with animation. */
+export interface Step {
+  event: EngineEvent;
+  state: TableState;
+}
+
+export interface RecordResult {
+  state: ProtocolState;
+  outcome: Outcome;
+  /** Why it was ignored or faulted. */
+  reason?: string;
+  steps: Step[];
+}
+
+/** Placeholder config until CREATE arrives. */
+const EMPTY_CONFIG: TableConfig = {
+  smallBlind: 1,
+  bigBlind: 2,
+  ante: 0,
+  startingStack: 100,
+  maxSeats: 2,
+  turnTimerMs: 30_000,
+  cryptoTimerMs: 30_000,
+};
+
+export function initialProtocolState(tableId: string): ProtocolState {
+  return {
+    tableId,
+    name: '',
+    host: null,
+    relayPub: null,
+    started: false,
+    nextHandMs: DEFAULT_NEXT_HAND_MS,
+    readyCheck: false,
+    ready: [],
+    mh: null,
+    table: createTable(EMPTY_CONFIG),
+    pubs: [],
+    wait: null,
+    handRecords: [],
+    lastHandHash: '',
+    receipts: {},
+    signed: {},
+    resume: null,
+    halted: null,
+    ending: false,
+    ledger: {},
+    lastSeq: -1,
+    lastTs: 0,
+  };
+}
+
+/** The seat this key holds, or null. */
+export function seatOf(ps: ProtocolState, pub: string): number | null {
+  const i = ps.pubs.indexOf(pub);
+  return i < 0 ? null : i;
+}
+
+class Ignore extends Error {}
+
+function ignore(reason: string): never {
+  throw new Ignore(reason);
+}
+
+/**
+ * Apply one record that `Chain` has accepted. `hash` is its hash. Records must come in seq order;
+ * anything else is a bug in the caller and throws.
+ */
+export function applyRecord(prev: ProtocolState, rec: RelayRecord, hash: string, verdicts: readonly CryptoVerdict[] = []): RecordResult {
+  if (rec.seq !== prev.lastSeq + 1) throw new Error(`record ${rec.seq} out of order (expected ${prev.lastSeq + 1})`);
+  if (rec.ts < prev.lastTs) throw new Error(`record ${rec.seq} goes back in time`);
+
+  const ps: ProtocolState = structuredClone(prev);
+  ps.lastSeq = rec.seq;
+  ps.lastTs = rec.ts;
+  const steps: Step[] = [];
+  if (ps.halted) return { state: ps, outcome: 'IGNORE', reason: 'table halted', steps };
+
+  const run = (event: EngineEvent) => {
+    const r = apply(ps.table, event);
+    if (!r.ok) ignore(`${event.type}: ${r.error}`);
+    ps.table = r.state;
+    steps.push({ event, state: r.state });
+  };
+  // Mental: proof checks, answered from `verdicts` in the order they're asked (see cardcrypto.ts).
+  let asked = 0;
+  let cryptoFault: string | null = null;
+  const crypto: Crypto = {
+    check(req) {
+      return this.checkAll([req])[0]!;
+    },
+    checkAll(reqs) {
+      const have = verdicts.slice(asked, asked + reqs.length);
+      if (have.length < reqs.length) throw new NeedCrypto(reqs.slice(have.length));
+      asked += reqs.length;
+      return have;
+    },
+    fault(seat, why) {
+      cryptoFault = why;
+      run({ type: 'FAULT', seats: [seat], reason: why });
+    },
+  };
+  const handBefore = ps.table.hand;
+  const wasLive = !!handBefore && handBefore.phase !== 'COMPLETE';
+
+  // Time first: a record at or past the deadline means the deadline passed
+  // before whatever the record carries (so a late action is ignored).
+  if (ps.wait && rec.ts >= ps.wait.deadline) {
+    steps.push(...expire(ps, ps.wait));
+    advance(ps, steps);
+    rewait(ps, rec, hash);
+  }
+
+  let outcome: Outcome = 'APPLY';
+  let reason: string | undefined;
+  if (rec.kind === 'env' && rec.env) {
+    // Equivocation is judged on everything a seat signed, even messages that end up ignored, so it is
+    // recorded before the copy below.
+    const fault = equivocation(ps, rec.env);
+    // Work on a copy so an ignored envelope leaves no trace beyond the timeout above.
+    const before = structuredClone(ps);
+    const mark = steps.length;
+    try {
+      if (fault === 'duplicate') ignore('duplicate');
+      if (fault) {
+        outcome = 'FAULT';
+        reason = fault;
+        punish(ps, rec.env.pub, fault, steps);
+      } else {
+        envelope(ps, rec.env, run, crypto);
+        if (cryptoFault) {
+          outcome = 'FAULT';
+          reason = cryptoFault;
+        }
+      }
+      advance(ps, steps);
+      rewait(ps, rec, hash);
+    } catch (e) {
+      if (!(e instanceof Ignore)) throw e;
+      Object.assign(ps, before);
+      steps.length = mark;
+      outcome = 'IGNORE';
+      reason = e.message;
+    }
+  }
+
+  const hand = ps.table.hand;
+  if (wasLive && hand && hand.number === handBefore!.number && hand.phase === 'COMPLETE') recordHand(ps, hash);
+  updateLedger(prev, ps, steps);
+  return { state: ps, outcome, reason, steps };
+}
+
+/** The relay misbehaved: void the hand in progress (nobody at fault) and stop the table. */
+export function haltTable(prev: ProtocolState, reason: string): RecordResult {
+  const ps: ProtocolState = structuredClone(prev);
+  const steps: Step[] = [];
+  if (handInProgress(ps.table)) {
+    const r = apply(ps.table, { type: 'VOID', reason: `Relay halted: ${reason}` });
+    if (r.ok) {
+      ps.table = r.state;
+      steps.push({ event: { type: 'VOID', reason }, state: r.state });
+    }
+  }
+  ps.halted = reason;
+  ps.wait = null;
+  ps.mh = null;
+  return { state: ps, outcome: 'APPLY', reason, steps };
+}
+
+/** Types where a seat answers one decision once, and the key that decision is known by. */
+function decisionKey(env: SignedEnvelope | Envelope): string | null {
+  switch (env.type) {
+    case 'ACT':
+    case 'SHUFFLE':
+      return `${env.type}|${env.pub}|${env.base}`;
+    case 'SIGN_HAND':
+      return `${env.type}|${env.pub}|${(env.body as Bodies['SIGN_HAND']).hand}`;
+    case 'HAND_KEY':
+      return `${env.type}|${env.pub}|${env.hand}`;
+    // A showdown share and a muck answer the same decision.
+    case 'SHARE':
+    case 'MUCK':
+      return `SHARE|${env.pub}|${env.base}`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * A second, different signed answer to the same decision is a fault. Returns the reason,
+ * 'duplicate' for an exact repeat, or null.
+ */
+function equivocation(ps: ProtocolState, env: Envelope): string | null {
+  const key = decisionKey(env);
+  if (!key) return null;
+  let body: string;
+  try {
+    body = canonicalize(env.body ?? null);
+  } catch {
+    return null; // not canonical: it will be ignored as malformed
+  }
+  const seen = ps.signed[key];
+  if (!seen) {
+    ps.signed[key] = { hand: env.hand, body };
+    return null;
+  }
+  if (seen.body === body) return 'duplicate';
+  return `equivocation: two different signed ${env.type} messages for the same decision`;
+}
+
+/** A faulting seat: forfeits the hand in progress if it's in it, and is sat out. */
+function punish(ps: ProtocolState, pub: string, reason: string, steps: Step[]): void {
+  const seat = seatOf(ps, pub);
+  if (seat === null) ignore('fault by someone not seated');
+  const hand = ps.table.hand;
+  const event: EngineEvent =
+    hand && handInProgress(ps.table) && hand.players[seat]
+      ? { type: 'FAULT', seats: [seat], reason }
+      : { type: 'SIT_OUT', seat };
+  if (event.type === 'SIT_OUT' && ps.table.seats[seat]!.sittingOut) return;
+  const r = apply(ps.table, event);
+  if (!r.ok) throw new Error(`fault ${event.type} failed: ${r.error}`);
+  ps.table = r.state;
+  steps.push({ event, state: r.state });
+}
+
+/** How an envelope handler asks for proof checks, and faults a seat whose proof fails. */
+interface Crypto {
+  check(req: CryptoRequest): CryptoVerdict;
+  /** Several checks at once (one round trip to the worker instead of one apiece). */
+  checkAll(reqs: CryptoRequest[]): CryptoVerdict[];
+  fault(seat: number, why: string): void;
+}
+
+function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  if (env.v !== PROTOCOL_VERSION) ignore('unknown protocol version');
+  if (env.table !== ps.tableId) ignore('wrong table');
+  const body = (env.body ?? {}) as Record<string, unknown>;
+
+  if (env.type === 'CREATE') {
+    if (ps.host !== null) ignore('table already created');
+    const b = body as unknown as Bodies['CREATE'];
+    try {
+      validateConfig(b.config);
+    } catch (e) {
+      ignore(`bad config: ${(e as Error).message}`);
+    }
+    if (typeof b.relayPub !== 'string') ignore('no relay key');
+    ps.host = env.pub;
+    ps.relayPub = b.relayPub;
+    ps.name = String(b.name ?? '').slice(0, 40) || 'Poker night';
+    const gap = Number(b.nextHandMs);
+    ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : DEFAULT_NEXT_HAND_MS;
+    ps.readyCheck = b.readyCheck === true;
+    if (b.cards !== 'mental') ignore('only mental poker tables exist');
+    ps.table = createTable(b.config);
+    ps.pubs = Array.from({ length: b.config.maxSeats }, () => null);
+    if (b.resume) startFrom(ps, b.resume);
+    return;
+  }
+  if (ps.host === null) ignore('table not created yet');
+
+  const seat = seatOf(ps, env.pub);
+
+  switch (env.type) {
+    case 'JOIN': {
+      if (seat !== null) ignore('already seated');
+      const b = body as unknown as Bodies['JOIN'];
+      if (!Number.isInteger(b.seat) || ps.pubs[b.seat] !== null || ps.table.seats[b.seat]) ignore('seat taken');
+      // Resumed table: a player from the record gets their stack back (once).
+      const restored = ps.resume?.[env.pub];
+      run({ type: 'SIT', seat: b.seat, name: String(b.name ?? ''), ...(restored ? { stack: restored.stack } : {}) });
+      if (restored) delete ps.resume![env.pub];
+      ps.pubs[b.seat] = env.pub;
+      // A seat bought (again, if they left before: what they took then stays cashed out).
+      const sat = ps.table.seats[b.seat]!;
+      const was = ps.ledger[env.pub];
+      ps.ledger[env.pub] = { name: sat.name, bought: (was?.bought ?? 0) + sat.stack, cashed: was?.cashed ?? 0, stack: sat.stack };
+      return;
+    }
+    case 'START':
+      if (env.pub !== ps.host) ignore('only the host can start');
+      if (ps.started) ignore('already started');
+      ps.started = true;
+      return;
+    case 'SHUFFLE':
+      return mentalPass(ps, env, seat, run, crypto);
+    case 'ACT': {
+      if (seat === null) ignore('not seated');
+      const w = ps.wait;
+      if (w?.kind !== 'turn' || w.seat !== seat) ignore('not your turn');
+      if (env.hand !== ps.table.handNumber || env.base !== w.anchorHash) ignore('stale action');
+      run({ type: 'ACT', seat, action: (body as unknown as Bodies['ACT']).action });
+      return;
+    }
+    case 'SIT_OUT':
+      if (seat === null) ignore('not seated');
+      if (ps.table.seats[seat]!.sittingOut) ignore('already sitting out');
+      run({ type: 'SIT_OUT', seat });
+      return;
+    case 'BACK':
+      if (seat === null) ignore('not seated');
+      if (!ps.table.seats[seat]!.sittingOut) ignore('not sitting out');
+      run({ type: 'SIT_IN', seat });
+      return;
+    case 'REBUY': {
+      if (seat === null) ignore('not seated');
+      const before = ps.table.seats[seat]!.stack;
+      run({ type: 'REBUY', seat });
+      const entry = ps.ledger[env.pub];
+      if (entry) entry.bought += ps.table.seats[seat]!.stack - before;
+      return;
+    }
+    case 'END':
+      if (env.pub !== ps.host) ignore('only the host can end the game');
+      if (ps.ending) ignore('already ending');
+      ps.ending = true;
+      return;
+    case 'LEAVE':
+      if (seat === null) ignore('not seated');
+      run({ type: 'LEAVE', seat });
+      return;
+    case 'HAND_KEY':
+      return mentalKey(ps, env, seat, run, crypto);
+    case 'SHARE':
+      return mentalShare(ps, env, seat, run, crypto);
+    case 'MUCK': {
+      const w = ps.wait;
+      if (w?.kind !== 'show' || w.seat !== seat || env.base !== w.anchorHash) ignore('not your turn to show');
+      run({ type: 'MUCK', seat });
+      return;
+    }
+    case 'READY': {
+      if (seat === null) ignore('not seated');
+      if (!ps.readyCheck) ignore('no ready check at this table');
+      if (handInProgress(ps.table)) ignore('a hand is in progress');
+      if ((body as unknown as Bodies['READY']).hand !== ps.table.handNumber + 1) ignore('stale ready');
+      if (ps.ready.includes(env.pub)) ignore('already ready');
+      ps.ready.push(env.pub);
+      return;
+    }
+    case 'DEAL_NOW': {
+      if (env.pub !== ps.host) ignore('only the host can deal now');
+      if (!ps.readyCheck || !ps.started || handInProgress(ps.table)) ignore('nothing to deal now');
+      const unready = notReady(ps);
+      if (unready.length === 0) ignore('everyone is ready');
+      if (eligibleSeats(ps.table).length - unready.length < 2) ignore('fewer than two players are ready');
+      for (const s of unready) run({ type: 'SIT_OUT', seat: s });
+      return;
+    }
+    case 'SIGN_HAND': {
+      const b = body as unknown as Bodies['SIGN_HAND'];
+      const hr = ps.handRecords.find((h) => h.record.hand === b.hand);
+      if (!hr) ignore('no such hand record');
+      if (!hr.record.stacks.some((s) => s.pub === env.pub)) ignore('not a player in that hand record');
+      // A receipt for a different record is ignored: receipts never change results.
+      if (b.hash !== hr.hash) ignore('receipt for a different hand record');
+      (ps.receipts[b.hand] ??= []).push(env.pub);
+      return;
+    }
+    default:
+      ignore('unknown message type');
+  }
+}
+
+/** A resumed table starts from another session's hand record: its hand number, chain link and stacks. */
+function startFrom(ps: ProtocolState, resume: Resume): void {
+  const r = resume.record;
+  if (!r || r.v !== 1 || !Number.isInteger(r.hand) || !Array.isArray(r.stacks)) ignore('bad resume record');
+  ps.lastHandHash = hashOf(r);
+  ps.table.handNumber = r.hand;
+  ps.resume = {};
+  for (const s of r.stacks) {
+    if (typeof s.pub === 'string' && Number.isSafeInteger(s.stack) && s.stack >= 0) ps.resume[s.pub] = { seat: s.seat, stack: s.stack };
+  }
+}
+
+/** Forget equivocation records more than a hand old. */
+function pruneSigned(ps: ProtocolState): void {
+  const keep = ps.table.handNumber - 1;
+  for (const [k, v] of Object.entries(ps.signed)) if (v.hand < keep) delete ps.signed[k];
+}
+
+/**
+ * Keep the ledger's stacks current. A player whose seat emptied in this record left with the stack
+ * they had last (after any payout in the same record): it's cashed out.
+ */
+function updateLedger(prev: ProtocolState, ps: ProtocolState, steps: Step[]): void {
+  prev.pubs.forEach((pub, seat) => {
+    const entry = pub ? ps.ledger[pub] : undefined;
+    if (!pub || !entry || ps.pubs[seat] === pub) return;
+    let last = prev.table.seats[seat]?.stack ?? 0;
+    for (const st of steps) if (st.state.seats[seat]) last = st.state.seats[seat]!.stack;
+    entry.cashed += last;
+    entry.stack = 0;
+  });
+  ps.pubs.forEach((pub, seat) => {
+    const p = ps.table.seats[seat];
+    const entry = pub ? ps.ledger[pub] : undefined;
+    if (p && entry) entry.stack = p.stack;
+  });
+}
+
+/** The hand just ended: compute its record, chained to the previous one. */
+function recordHand(ps: ProtocolState, lastHash: string): void {
+  const hand = ps.table.hand!;
+  const result = hand.result!;
+  const record: HandRecord = {
+    v: 1,
+    table: ps.tableId,
+    hand: hand.number,
+    prev: ps.lastHandHash,
+    last: lastHash,
+    outcome: result.outcome,
+    reason: result.reason,
+    faults: result.faultSeats,
+    pots: result.pots.map((p) => ({ amount: p.amount, winners: p.winners })),
+    stacks: ps.table.seats.flatMap((p, seat) =>
+      p && ps.pubs[seat] ? [{ seat, pub: ps.pubs[seat]!, name: p.name, stack: p.stack }] : [],
+    ),
+  };
+  const hash = hashOf(record);
+  ps.handRecords.push({ hash, record });
+  ps.lastHandHash = hash;
+}
+
+/** Apply what a passed deadline means. */
+function expire(ps: ProtocolState, w: Wait): Step[] {
+  const steps: Step[] = [];
+  const step = (event: EngineEvent) => {
+    const r = apply(ps.table, event);
+    if (!r.ok) throw new Error(`timeout ${event.type} failed: ${r.error}`);
+    ps.table = r.state;
+    steps.push({ event, state: r.state });
+  };
+  if (w.kind === 'turn') {
+    step({ type: 'TIMEOUT', seat: w.seat });
+  } else if (w.kind === 'start') {
+    // Nobody sent a hand key: nobody is there. Sit everyone out until they're back.
+    for (const seat of eligibleSeats(ps.table)) step({ type: 'SIT_OUT', seat });
+  } else if (w.kind === 'keys') {
+    step({ type: 'FAULT', seats: w.seats, reason: 'no hand key in time' }); // before the deal: VOID
+  } else if (w.kind === 'pass') {
+    step({ type: 'FAULT', seats: [w.seat], reason: 'no shuffle in time' }); // before the deal: VOID
+  } else if (w.kind === 'shares') {
+    step({ type: 'FAULT', seats: Object.keys(w.owed).map(Number), reason: 'shares not sent in time' });
+  } else if (w.kind === 'show') {
+    step({ type: 'TIMEOUT', seat: w.seat }); // a showdown share not sent in time is a muck
+  }
+  return steps;
+}
+
+/**
+ * Run everything that follows without anyone's input: folding (or checking) for players who left.
+ * Cards and showdowns come only from players' shares (mental poker).
+ */
+function advance(ps: ProtocolState, steps: Step[]): void {
+  for (let guard = 0; guard < 64; guard++) {
+    const t = ps.table;
+    const hand = t.hand;
+    let event: EngineEvent | null = null;
+    if (hand && handInProgress(t)) {
+      if (hand.phase === 'BET' && hand.toAct !== null && t.seats[hand.toAct]?.leaving) {
+        const legal = legalActions(t, hand.toAct)!;
+        event = { type: 'ACT', seat: hand.toAct, action: legal.canCheck ? { kind: 'check' } : { kind: 'fold' } };
+      }
+    }
+    if (!event) break;
+    const r = apply(t, event);
+    if (!r.ok) throw new Error(`protocol step ${event.type} failed: ${r.error}`);
+    ps.table = r.state;
+    steps.push({ event, state: r.state });
+  }
+  // Players who left are gone once their hand ends.
+  ps.pubs = ps.pubs.map((p, i) => (ps.table.seats[i] ? p : null));
+  if (!handInProgress(ps.table)) ps.mh = null;
+}
+
+/** Recompute what the table waits for; a new decision starts its clock at this record. */
+function rewait(ps: ProtocolState, rec: RelayRecord, hash: string): void {
+  const next = computeWait(ps, rec, hash);
+  const old = ps.wait;
+  // Same decision, same clock (and the same anchor, which messages answering it name as `base`);
+  // what's still owed may have shrunk.
+  if (next && old && next.key === old.key) {
+    ps.wait = { ...next, anchor: old.anchor, anchorHash: old.anchorHash, since: old.since, deadline: old.deadline } as Wait;
+    return;
+  }
+  ps.wait = next;
+}
+
+function computeWait(ps: ProtocolState, rec: RelayRecord, hash: string): Wait | null {
+  const t = ps.table;
+  const hand = t.hand;
+  const cfg = t.config;
+  if (hand && handInProgress(t)) {
+    if (hand.phase === 'BET' && hand.toAct !== null) {
+      return {
+        kind: 'turn',
+        seat: hand.toAct,
+        anchor: rec.seq,
+        anchorHash: hash,
+        since: rec.ts,
+        deadline: rec.ts + cfg.turnTimerMs,
+        key: `turn:${hand.number}:${hand.toAct}:${hand.log.length}`,
+      };
+    }
+    return mentalWait(ps, rec, hash);
+  }
+  if (!ps.started || ps.ending || eligibleSeats(t).length < 2) return null;
+  // Ready check: between hands, wait for everyone; then deal after a short beat.
+  const readyGate = ps.readyCheck && t.hand !== null;
+  if (readyGate && notReady(ps).length > 0) return null;
+  const gap = t.hand && !readyGate ? ps.nextHandMs : FIRST_HAND_MS;
+  const handNo = t.handNumber + 1;
+  return {
+    kind: 'start',
+    hand: handNo,
+    anchor: rec.seq,
+    anchorHash: hash,
+    since: rec.ts,
+    readyAt: rec.ts + gap,
+    deadline: rec.ts + gap + cfg.cryptoTimerMs,
+    key: `start:${handNo}`,
+  };
+}
+
+/** Ready check: seats that would be dealt in but haven't said they're ready. */
+export function notReady(ps: ProtocolState): number[] {
+  return eligibleSeats(ps.table).filter((seat) => {
+    const pub = ps.pubs[seat];
+    return !pub || !ps.ready.includes(pub);
+  });
+}
+
+/** Show at showdown unless someone already showed a better hand (then muck). */
+export function showsDown(state: TableState, seat: number): boolean {
+  const hand = state.hand!;
+  // An all-in runout: hands are turned up before the board, so there's nothing to decide.
+  if (hand.runout) return true;
+  const mine = evaluate([...hand.players[seat]!.hole!, ...hand.board]);
+  for (const p of hand.players) {
+    if (!p || p.seat === seat || !p.shown) continue;
+    if (evaluate([...p.shown, ...hand.board]) > mine) return false;
+  }
+  return true;
+}
+
+// ---- mental poker (M5) -----------------------------------------------------------------------
+
+/** Seats dealt in, starting left of the button: the shuffle order and the deal order. */
+function dealOrder(t: TableState): number[] {
+  const hand = t.hand!;
+  const n = t.config.maxSeats;
+  return Array.from({ length: n }, (_, i) => (hand.button + 1 + i) % n).filter((s) => hand.players[s] !== null);
+}
+
+/**
+ * Deck positions, in the spec's deal order: hole cards one at a time from left of the button (seat
+ * `order[i]` gets positions i and i + k), then burn + flop, burn + turn, burn + river.
+ */
+export function holePositions(order: readonly number[], seat: number): number[] {
+  const i = order.indexOf(seat);
+  return i < 0 ? [] : [i, i + order.length];
+}
+export function streetPositions(order: readonly number[], street: 'flop' | 'turn' | 'river'): number[] {
+  const base = 2 * order.length;
+  return street === 'flop' ? [base + 1, base + 2, base + 3] : street === 'turn' ? [base + 5] : [base + 7];
+}
+
+/** The share phase now ('hole' or a street), or null. */
+function sharePhase(t: TableState): 'hole' | 'flop' | 'turn' | 'river' | null {
+  const hand = t.hand;
+  if (!hand || !handInProgress(t)) return null;
+  if (hand.phase === 'DEAL_HOLE') return 'hole';
+  if (hand.phase === 'REVEAL' && hand.street !== 'preflop') return hand.street;
+  return null;
+}
+
+/**
+ * Positions each seat owes in the current share phase: for the hole cards, every seat's tokens for
+ * everyone else's cards (the owner keeps its own); for a street, every seat in the hand, folded or not.
+ */
+function owedNow(ps: ProtocolState): Record<number, number[]> | null {
+  const phase = sharePhase(ps.table);
+  const mh = ps.mh;
+  if (!phase || !mh) return null;
+  const done = mh.shared[phase] ?? [];
+  const owed: Record<number, number[]> = {};
+  for (const seat of mh.order) {
+    if (done.includes(seat)) continue;
+    owed[seat] =
+      phase === 'hole'
+        ? mh.order.filter((o) => o !== seat).flatMap((o) => holePositions(mh.order, o)).sort((a, b) => a - b)
+        : streetPositions(mh.order, phase);
+  }
+  return owed;
+}
+
+function playerIndex(mh: MentalHand, seat: number): number {
+  return mh.keys.findIndex((k) => k.seat === seat);
+}
+
+function isB64(x: unknown, max = 16_384): x is string {
+  return typeof x === 'string' && x.length > 0 && x.length <= max && /^[A-Za-z0-9_-]+$/.test(x);
+}
+
+/** HAND_KEY: the first at or after the deal time starts the hand; each seat dealt in sends one. */
+function mentalKey(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  if (seat === null) ignore('not seated');
+  const b = env.body as Bodies['HAND_KEY'];
+  if (!isB64(b?.publicKey, 100) || !isB64(b?.proof, 400)) ignore('malformed hand key');
+  const w = ps.wait;
+  if (w?.kind === 'start') {
+    if (env.hand !== w.hand) ignore('stale hand key');
+    if (ps.lastTs < w.readyAt) ignore('too early for the next hand');
+    if (!eligibleSeats(ps.table).includes(seat)) ignore('not dealt in');
+    run({ type: 'START_HAND' });
+    ps.ready = [];
+    ps.mh = { hand: ps.table.handNumber, keys: [], passes: 0, order: dealOrder(ps.table), shared: {} };
+    pruneSigned(ps);
+  } else if (w?.kind !== 'keys' || env.hand !== w.hand || !w.seats.includes(seat)) {
+    ignore('not waiting for your hand key');
+  }
+  const mh = ps.mh!;
+  const v = crypto.check({ op: 'key', hand: mh.hand, publicKey: b.publicKey, proof: b.proof });
+  if (!v.ok) return crypto.fault(seat, `bad hand key: ${v.error}`);
+  mh.keys.push({ seat, publicKey: b.publicKey });
+}
+
+/** SHUFFLE on a mental table: the next pass in order, proven against the current deck. */
+function mentalPass(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  const w = ps.wait;
+  if (w?.kind !== 'pass' || w.seat !== seat) ignore('not your shuffle');
+  if (env.hand !== w.hand || env.base !== w.anchorHash) ignore('stale shuffle');
+  const b = env.body as { deck?: unknown; proof?: unknown };
+  if (!isB64(b?.deck, 6000) || !isB64(b?.proof, 9000)) ignore('malformed shuffle');
+  const mh = ps.mh!;
+  const v = crypto.check({ op: 'shuffle', hand: mh.hand, deck: b.deck, proof: b.proof });
+  if (!v.ok) return crypto.fault(seat, `bad shuffle: ${v.error}`);
+  mh.passes += 1;
+  // Every pass is in: the deck is final, the blinds go in, and hole-card shares are owed.
+  if (mh.passes === mh.order.length) run({ type: 'DECK_READY' });
+}
+
+/** SHARE: tokens for exactly the positions owed now, each with a valid proof. */
+function mentalShare(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  if (seat === null) ignore('not seated');
+  const w = ps.wait;
+  const mh = ps.mh;
+  if (!mh || !w || env.hand !== mh.hand || env.base !== w.anchorHash) ignore('stale share');
+  let positions: number[];
+  if (w.kind === 'shares') {
+    const owed = w.owed[seat];
+    if (!owed) ignore('no shares owed');
+    positions = owed;
+  } else if (w.kind === 'show' && w.seat === seat) {
+    positions = w.positions;
+  } else ignore('no shares owed');
+
+  const tokens = (env.body as Bodies['SHARE'])?.tokens;
+  if (!Array.isArray(tokens) || tokens.length !== positions.length) ignore('wrong number of shares');
+  const sorted = [...tokens].sort((a, b) => a.position - b.position);
+  if (sorted.some((t, i) => t.position !== positions[i] || !isB64(t.token, 100) || !isB64(t.proof, 300)))
+    ignore('shares for the wrong positions');
+  const player = playerIndex(mh, seat);
+  const checks = crypto.checkAll(
+    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, position: t.position, player, token: t.token, proof: t.proof })),
+  );
+  const bad = checks.findIndex((v) => !v.ok);
+  if (bad >= 0) {
+    const v = checks[bad] as { error: string };
+    return crypto.fault(seat, `bad share for position ${sorted[bad]!.position}: ${v.error}`);
+  }
+
+  const open = (positions: number[]) =>
+    crypto.checkAll(positions.map((position) => ({ op: 'unmask' as const, hand: mh.hand, position }))).map((v) => {
+      if (!v.ok || v.card === undefined) throw new Error(`unmask failed after every share verified: ${v.ok ? 'no card' : v.error}`);
+      return v.card as Card;
+    });
+
+  if (w.kind === 'show') {
+    run({ type: 'SHOW', seat, cards: open(positions) });
+    return;
+  }
+  const phase = sharePhase(ps.table)!;
+  (mh.shared[phase] ??= []).push(seat);
+  if (mh.order.some((s) => !mh.shared[phase]!.includes(s))) return;
+  // Everyone's in for this phase.
+  if (phase === 'hole') {
+    // Nobody's hole cards become public: each owner opens its own from these shares, privately.
+    run({ type: 'DEAL_HOLE', holes: Array.from({ length: ps.table.config.maxSeats }, () => null) });
+  } else {
+    run({ type: 'REVEAL', cards: open(streetPositions(mh.order, phase)) });
+  }
+}
+
+function mentalWait(ps: ProtocolState, rec: RelayRecord, hash: string): Wait | null {
+  const t = ps.table;
+  const hand = t.hand!;
+  const mh = ps.mh!;
+  const at = { anchor: rec.seq, anchorHash: hash, since: rec.ts, deadline: rec.ts + t.config.cryptoTimerMs };
+  if (hand.phase === 'SHUFFLE') {
+    const missing = mh.order.filter((s) => !mh.keys.some((k) => k.seat === s));
+    if (missing.length) return { kind: 'keys', hand: mh.hand, seats: missing, ...at, key: `keys:${mh.hand}` };
+    const seat = mh.order[mh.passes]!;
+    return { kind: 'pass', hand: mh.hand, seat, ...at, key: `pass:${mh.hand}:${mh.passes}` };
+  }
+  const owed = owedNow(ps);
+  if (owed) return { kind: 'shares', hand: mh.hand, owed, ...at, key: `shares:${mh.hand}:${sharePhase(t)}` };
+  if (hand.phase === 'SHOWDOWN' && hand.toAct !== null) {
+    const seat = hand.toAct;
+    return { kind: 'show', hand: mh.hand, seat, positions: holePositions(mh.order, seat), ...at, key: `show:${mh.hand}:${seat}` };
+  }
+  return null;
+}

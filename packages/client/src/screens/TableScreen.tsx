@@ -1,0 +1,1587 @@
+import {
+  type CSSProperties,
+  type ReactNode,
+  forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import {
+  type Action,
+  type Card,
+  type HandSeat,
+  type TableState,
+  bestFive,
+  describe,
+  eligibleSeats,
+  evaluate,
+  handInProgress,
+  legalActions,
+  potTotal,
+} from '@fairpoker/core';
+import { ActionBar, Dock, DockStatus, PreActions } from '../components/ActionBar';
+import { Chip, ChipStack, breakdown } from '../components/Chips';
+import { HandLog, resultLines } from '../components/HandLog';
+import { Invite, InviteSheet } from '../components/Invite';
+import { BuildBadge } from '../components/BuildBadge';
+import { Verification } from '../components/Verification';
+import { CardSlot, PlayingCard } from '../components/PlayingCard';
+import { Seat } from '../components/Seat';
+import { ShuffleShow } from '../components/Shuffle';
+import { FmtContext, makeFmt, useFmt } from '../format';
+import { RUNOUT, burnMs, dealCardMs, speedFactor } from '../game/pacing';
+import type { TableController } from '../game/controller';
+import type { OnlineInfo } from '../game/netTable';
+import type { VerifyReport } from '@fairpoker/core';
+import { bump, prefersReducedMotion, useElementSize, useMediaQuery } from '../hooks';
+import { type Speed, updateSettings, useSettings, getSettings } from '../settings';
+import { play, unlockAudio } from '../sound';
+import { useMicrophones } from '../voice';
+import { logSentence, madeCards } from '../text';
+
+interface Props {
+  controller: TableController;
+  tableName: string;
+  onLeave: () => void;
+}
+
+type Side = 'top' | 'bottom' | 'left' | 'right';
+
+/** Where the deck sits, in % of the felt, until it has been measured (it is drawn left of the board). */
+const DECK_GUESS = { x: 38, y: 50 };
+
+/** The table's shape: a stadium (racetrack), wide on a landscape screen, tall on a portrait one. */
+const ASPECT = { landscape: 2.05, portrait: 0.72, short: 1.55 };
+
+/** Rail and wood, as fractions of the table's height (landscape) or width (portrait). */
+export const RAIL = { landscape: 0.09, portrait: 0.075 };
+const WOOD = 0.022;
+/** How far in from the felt's edge the betting line runs (fraction of the table's height). */
+const BET_LINE = { landscape: 0.18, landscapeEnds: 0.27, portrait: 0.15 };
+
+/**
+ * A point on a stadium inset from the table's edge, `t` of the way round (0 = bottom centre,
+ * going clockwise on screen: bottom, left, top, right), with the inward normal. Units: the
+ * table's height is 1 and its width is `w`.
+ */
+function stadiumPoint(t: number, w: number, inset: number) {
+  const h = 1;
+  const R = Math.min(w, h) / 2;
+  const r = R - inset;
+  const half = (Math.max(w, h) - 2 * R) / 2; // half the length of each straight side
+  const cx = w / 2;
+  const cy = h / 2;
+  const arc = (ox: number, oy: number, th: number) => ({
+    x: ox + r * Math.cos(th),
+    y: oy + r * Math.sin(th),
+    nx: -Math.cos(th),
+    ny: -Math.sin(th),
+  });
+  let s = (((t % 1) + 1) % 1) * (4 * half + 2 * Math.PI * r);
+  if (w >= h) {
+    if (s < half) return { x: cx - s, y: cy + r, nx: 0, ny: -1 };
+    s -= half;
+    if (s < Math.PI * r) return arc(cx - half, cy, Math.PI / 2 + s / r);
+    s -= Math.PI * r;
+    if (s < 2 * half) return { x: cx - half + s, y: cy - r, nx: 0, ny: 1 };
+    s -= 2 * half;
+    if (s < Math.PI * r) return arc(cx + half, cy, -Math.PI / 2 + s / r);
+    s -= Math.PI * r;
+    return { x: cx + half - s, y: cy + r, nx: 0, ny: -1 };
+  }
+  const quarter = (Math.PI * r) / 2;
+  if (s < quarter) return arc(cx, cy + half, Math.PI / 2 + s / r);
+  s -= quarter;
+  if (s < 2 * half) return { x: cx - r, y: cy + half - s, nx: 1, ny: 0 };
+  s -= 2 * half;
+  if (s < Math.PI * r) return arc(cx, cy - half, Math.PI + s / r);
+  s -= Math.PI * r;
+  if (s < 2 * half) return { x: cx + r, y: cy - half + s, nx: -1, ny: 0 };
+  s -= 2 * half;
+  return arc(cx, cy + half, s / r);
+}
+
+/**
+ * How far round the rail seat k of n sits (0 = you, bottom centre). Evenly spaced, except that
+ * in portrait the board spans almost the whole width, so the stretch of rail level with it is
+ * skipped and the seats spread over the rest.
+ */
+function seatT(k: number, n: number, w: number, inset: number, portrait: boolean): number {
+  if (!portrait || k === 0) return k / n;
+  // Mirror the right half of the table from the left, so the layout is symmetric.
+  if (k > n / 2) return 1 - seatT(n - k, n, w, inset, portrait);
+  const steps = 720;
+  const open: number[] = [0];
+  for (let i = 0; i < steps; i++) {
+    const q = stadiumPoint((i + 0.5) / steps, w, inset);
+    const levelWithBoard = Math.abs(q.y - 0.5) < 0.13 && Math.abs(q.nx) > 0.9;
+    open.push(open[i]! + (levelWithBoard ? 0 : 1));
+  }
+  // You get half a seat's extra room either side of you: your cards are bigger.
+  const extra = n >= 7 ? 1 : 0.5;
+  const target = ((k + extra / 2) / (n + extra)) * open[steps]!;
+  let i = 0;
+  while (i < steps && open[i + 1]! < target) i++;
+  return (i + 0.5) / steps;
+}
+
+/**
+ * The point where a line from the middle of a wide table toward (tx, ty) meets the racetrack
+ * that bets sit on: a margin inside the betting line. Units: height 1, width w.
+ */
+function betRing(w: number, tx: number, ty: number) {
+  const margin = 0.07;
+  const top = RAIL.landscape + WOOD + BET_LINE.landscape + margin;
+  const end = RAIL.landscape + WOOD + BET_LINE.landscapeEnds + margin;
+  const r = (1 - 2 * top) / 2;
+  const inside = (x: number, y: number) => {
+    const cx = Math.min(Math.max(x, end + r), w - end - r);
+    return Math.hypot(x - cx, y - 0.5) <= r;
+  };
+  const cx = w / 2;
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (inside(cx + (tx - cx) * mid, 0.5 + (ty - 0.5) * mid)) lo = mid;
+    else hi = mid;
+  }
+  return { x: cx + (tx - cx) * lo, y: 0.5 + (ty - 0.5) * lo };
+}
+
+/**
+ * Seat everyone on the rail, evenly spaced round the racetrack, with you at the bottom centre.
+ * Returns the seat, its bet spot and the dealer button spot, in % of the table, and which side
+ * of the table the seat is on.
+ */
+function layout(seat: number, hero: number, n: number, portrait: boolean, aspect: number) {
+  const k = (seat - hero + n) % n;
+  const w = aspect;
+  // Players sit on the felt just inside the rail, so their plates, chips and the button are all
+  // on the table. (Units: the table's height is 1.)
+  const inset = portrait ? 0.15 : RAIL.landscape + WOOD + 0.06;
+  const q = stadiumPoint(seatT(k, n, w, inset, portrait), w, inset);
+  // On a wide table, seats at the two ends sit a little further in: their plates are wider
+  // than the rail is deep there.
+  const endExtra = portrait ? 0 : 0.06 * q.nx * q.nx;
+  const p = { ...q, x: q.x + q.nx * endExtra, y: q.y + q.ny * endExtra };
+  const side: Side = p.ny < -0.6 ? 'bottom' : p.ny > 0.6 ? 'top' : p.nx > 0 ? 'left' : 'right';
+  const toX = (u: number) => (u / w) * 100;
+  const x = toX(p.x);
+  const y = p.y * 100;
+
+  // Bets sit on a racetrack a little inside the betting line, where the line from the middle of
+  // the table to the player crosses it, so every bet lands inside the line. Seats level with the
+  // board aim a little higher, clear of the deck and discards beside the board.
+  const level = Math.abs(p.nx) > 0.8;
+  const ring = betRing(w, p.x, level ? 0.5 - 0.15 : p.y);
+  let betX = toX(ring.x);
+  let betY = ring.y * 100;
+  if (portrait && (side === 'left' || side === 'right')) {
+    // Portrait side seats have their chips underneath, so their bets go inward, level with them
+    // (lower ones a little above their plate, clear of your own bet).
+    betX = x + (side === 'left' ? 20 : -20);
+    betY = y + (y > 50 ? -4 : 2);
+  } else if (portrait) {
+    // Portrait top and bottom seats: straight in from the player.
+    const dist = side === 'bottom' ? 0.2 : 0.17;
+    betX = x + toX(p.nx * dist);
+    betY = y + p.ny * dist * 100;
+  }
+  // The pot sits just above the board, right where a top-centre seat's bet would land:
+  // that bet goes a little to the side instead.
+  if (side === 'top' && Math.abs(x - 50) < 8) betX = x + (portrait ? 20 : 9);
+
+  // The button sits on the felt a little in from the player, to the side away from their chips.
+  const pile = pileSide(side, x, portrait, Math.abs(p.nx) > 0.8);
+  const tx = -p.ny;
+  const ty = p.nx; // along the rail
+  let along = 0.09;
+  if (pile === 'right' && tx > 0) along = -along;
+  if (pile === 'left' && tx < 0) along = -along;
+  if (pile === 'below' && ty > 0) along = -along;
+  const inward = portrait ? 0.1 : 0.11;
+  const buttonX = x + toX(p.nx * inward + tx * along);
+  const buttonY = y + (p.ny * inward + ty * along) * 100;
+  return { x, y, betX, betY, buttonX, buttonY, side, level: Math.abs(p.nx) > 0.8 };
+}
+
+/**
+ * Where a player's chips go: beside the plate, toward the middle of the table. On phones the
+ * side seats and the lower seats either side of you are too tight for that, so underneath.
+ */
+function pileSide(side: Side, x: number, portrait: boolean, level = false): 'left' | 'right' | 'below' {
+  if (portrait && (side === 'left' || side === 'right')) return 'below';
+  // Wide screens: a seat level with the board has the betting line curving round right in
+  // front of it, so its chips go under the plate rather than toward the line.
+  if (!portrait && level) return 'below';
+  if (portrait && side === 'bottom' && Math.abs(x - 50) > 8) return 'below';
+  if (side === 'right') return 'left';
+  // Top and bottom seats right of centre keep their chips on the side facing the middle.
+  if ((side === 'top' || side === 'bottom') && x > 55) return 'left';
+  return 'right';
+}
+
+/** Chips in the air: a few discs that arc from one spot on the felt to another. */
+interface Flight {
+  id: number;
+  /** Start, in % of the felt. */
+  from: { x: number; y: number };
+  /** Travel, in px. */
+  dx: number;
+  dy: number;
+  /** The chip values in the air (the real chips of the bet, capped so it stays light). */
+  chips: number[];
+  delay: number;
+  duration: number;
+  /** All-in: the whole stack is pushed across the felt in columns rather than tossed. */
+  push?: boolean;
+}
+
+/** A spray of gold sparks, in % of the felt. */
+interface Burst {
+  id: number;
+  x: number;
+  y: number;
+  delay: number;
+}
+
+let flightId = 0;
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+const SPARKS = 14;
+
+export function TableScreen({ controller, tableName, onLeave }: Props) {
+  const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const { state, hero, deadline, turnMs, history, preAction, shuffling } = snap;
+  const online = snap.online ?? null;
+  const name = snap.tableName || tableName;
+  const settings = useSettings();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [report, setReport] = useState<VerifyReport | 'running' | null>(null);
+  const [flights, setFlights] = useState<Flight[]>([]);
+  /** Where the pot's chips and each bet's chips were last drawn on the felt (for chip flights). */
+  const chipSpots = useRef<{ pot: { x: number; y: number } | null; bets: Map<number, { x: number; y: number }> }>({ pot: null, bets: new Map() });
+  const [bursts, setBursts] = useState<Burst[]>([]);
+  const [announcement, setAnnouncement] = useState('');
+  const portrait = useMediaQuery('(max-aspect-ratio: 1/1)');
+  // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
+  const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
+  const [inviteOpen, setInviteOpen] = useState(false);
+  /** The game-over results were closed to look at the table (reopened from the dock). */
+  const [resultsClosed, setResultsClosed] = useState(false);
+  // A phone on its side: the controls are in a column beside the table, so the table is less wide.
+  const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
+  const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
+  const feltRef = useRef<HTMLDivElement>(null);
+  const potRef = useRef<HTMLDivElement>(null);
+  const deckRef = useRef<HTMLDivElement>(null);
+  const pileRef = useRef<HTMLDivElement>(null);
+  const [deckAt, setDeckAt] = useState(DECK_GUESS);
+  const [pileAt, setPileAt] = useState(DECK_GUESS);
+  const felt = useElementSize(feltRef);
+  // Seats, bets and the button shrink with the table, so a small table isn't crowded with
+  // full-size plates and chips. Your own seat shrinks less: your cards should stay easy to read.
+  // Phones only: the desktop table keeps its full-size seats.
+  const seatScale = felt.w === 0 || !compactUi ? 1 : clamp((portrait ? felt.w / 500 : felt.h / 470) * (state.config.maxSeats >= 7 ? 0.9 : 1), 0.5, 1);
+  const heroScale = Math.min(1, seatScale * 1.18);
+
+  // Hole cards are dealt from the deck: find where it is on the felt.
+  useLayoutEffect(() => {
+    const f = feltRef.current?.getBoundingClientRect();
+    if (!f || f.width === 0) return;
+    const centre = (el: HTMLElement | null) => {
+      const r = el?.getBoundingClientRect();
+      return r ? { x: ((r.left + r.width / 2 - f.left) / f.width) * 100, y: ((r.top + r.height / 2 - f.top) / f.height) * 100 } : null;
+    };
+    const d = centre(deckRef.current);
+    const p = centre(pileRef.current);
+    if (d) setDeckAt(d);
+    if (p) setPileAt(p);
+  }, [felt.w, felt.h, portrait]);
+
+  const fmt = useMemo(() => makeFmt(settings.amounts), [settings.amounts]);
+
+  const hand = state.hand;
+  const complete = hand?.phase === 'COMPLETE';
+  const result = complete ? hand.result : null;
+  const n = state.config.maxSeats;
+  const heroPlayer = state.seats[hero];
+  const heroHs = hand?.players[hero] ?? null;
+  const legal = legalActions(state, hero);
+  const cardsDealt = !!hand && hand.phase !== 'SHUFFLE' && hand.phase !== 'DEAL_HOLE';
+
+  // ---- keyboard: H toggles history, S sits out / back in, M turns the mic on/off ----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'h') setHistoryOpen((o) => !o);
+      if (k === 's' && !e.repeat) {
+        const me = controller.getSnapshot().state.seats[controller.getSnapshot().hero];
+        if (me?.sittingOut) controller.sitIn();
+        else controller.sitOut();
+      }
+      if (k === 'm' && !e.repeat) {
+        unlockAudio();
+        updateSettings({ voice: !getSettings().voice });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [controller]);
+
+  useEffect(() => {
+    if (!error) return;
+    const t = setTimeout(() => setError(null), 2500);
+    return () => clearTimeout(t);
+  }, [error]);
+
+  // ---- your turn: chime, low-time ticks, tab title ------------------------------------
+  const heroTurn = !!legal;
+  useEffect(() => {
+    document.title = heroTurn ? '● Your turn · Fair Poker' : 'Fair Poker';
+    if (heroTurn) play('turn');
+  }, [heroTurn]);
+  // Past half your turn time, the controls pulse yellow.
+  // In the last 5 seconds the pulse turns red.
+  const [hurry, setHurry] = useState(false);
+  const [urgent, setUrgent] = useState(false);
+  useEffect(() => {
+    setHurry(false);
+    setUrgent(false);
+    if (!heroTurn || deadline === null) return;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const at = (ms: number, fn: () => void) => {
+      const wait = deadline - ms - Date.now();
+      if (wait <= 0) fn();
+      else timers.push(setTimeout(fn, wait));
+    };
+    at(turnMs / 2, () => setHurry(true));
+    at(5000, () => setUrgent(true));
+    return () => timers.forEach(clearTimeout);
+  }, [heroTurn, deadline, turnMs]);
+
+  // Ticks in the last five seconds.
+  useEffect(() => {
+    if (!heroTurn || deadline === null) return;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (let s = 5; s >= 1; s--) {
+      const at = deadline - s * 1000 - Date.now();
+      if (at > 0) timers.push(setTimeout(() => play('tick'), at));
+    }
+    return () => timers.forEach(clearTimeout);
+  }, [heroTurn, deadline]);
+
+  useEffect(
+    () => () => {
+      document.title = 'Fair Poker';
+    },
+    [],
+  );
+
+  // ---- react to state changes: chip flights, sounds, announcements --------------------
+  const prevState = useRef<TableState>(state);
+  useLayoutEffect(() => {
+    const prev = prevState.current;
+    prevState.current = state;
+    const ph = prev.hand;
+    const h = state.hand;
+    if (!h || prev === state) return;
+
+    const lines: string[] = [];
+    const isNewHand = !ph || ph.number !== h.number;
+    const newEntries = isNewHand ? h.log : h.log.slice(ph.log.length);
+
+    // The shuffle on the felt makes its own sounds; without motion, a short riffle stands in.
+    if (isNewHand && prefersReducedMotion()) play('shuffle');
+    let dealCount = 0;
+    for (const e of newEntries) {
+      lines.push(logSentence(state, e, fmt));
+      if (e.t === 'act') play(e.kind === 'fold' ? 'fold' : e.kind === 'check' ? 'check' : 'chip');
+      // The burn goes first, then the street's cards.
+      if (e.t === 'street') {
+        play('deal');
+        e.cards.forEach(() => play('deal', burnMs() + 90 * dealCount++));
+      }
+    }
+    if (ph && ph.number === h.number && ph.phase === 'DEAL_HOLE' && h.phase !== 'DEAL_HOLE') {
+      const dealt = h.players.filter(Boolean).length * 2;
+      for (let i = 0; i < dealt; i++) play('deal', i * dealCardMs());
+    }
+
+    // Chip flights: from where chips are drawn to where they'll be drawn.
+    const feltEl = feltRef.current;
+    if (feltEl && potRef.current && !prefersReducedMotion()) {
+      const f = feltEl.getBoundingClientRect();
+      /** The centre of an element on the felt, in %; null if it isn't drawn (hidden, or empty). */
+      const centre = (el: Element | null | undefined) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height) return null;
+        return { x: ((r.left + r.width / 2 - f.left) / f.width) * 100, y: ((r.top + r.height / 2 - f.top) / f.height) * 100 };
+      };
+      // Where chips are drawn now, kept for the moments they're gone: bets leave the felt as the
+      // street closes, and the pot empties as it's paid out.
+      const potNow = centre(potRef.current.querySelector('.chip-pile'));
+      if (potNow) chipSpots.current.pot = potNow;
+      for (const el of feltEl.querySelectorAll<HTMLElement>('[data-bet]')) {
+        const at = centre(el.querySelector('.chip-pile'));
+        if (at) chipSpots.current.bets.set(Number(el.dataset.bet), at);
+      }
+      const pot = potNow ?? chipSpots.current.pot ?? centre(potRef.current) ?? { x: 50, y: 40 };
+      /** The chips of a seat's bet (drawn now, or where they were last drawn). */
+      const betSpot = (seat: number) => {
+        const pos = layout(seat, hero, n, portrait, aspect);
+        return chipSpots.current.bets.get(seat) ?? { x: pos.betX, y: pos.betY };
+      };
+      const out: Flight[] = [];
+      const fly = (
+        from: { x: number; y: number },
+        to: { x: number; y: number },
+        amount: number,
+        delay: number,
+        duration: number,
+        push = false,
+      ) =>
+        out.push({
+          id: flightId++,
+          from,
+          dx: ((to.x - from.x) / 100) * f.width,
+          dy: ((to.y - from.y) / 100) * f.height,
+          chips: breakdown(amount).slice(0, push ? 24 : 8),
+          delay,
+          duration,
+          ...(push ? { push } : {}),
+        });
+      const seatEl = (seat: number) => feltEl.querySelector(`[data-seat="${seat}"] .seat-plate`);
+      // Where a player's own chips sit on the felt; their name plate if their pile isn't drawn
+      // (none left, or hidden on a crowded phone table).
+      const stackSpot = (seat: number) => {
+        const pos = layout(seat, hero, n, portrait, aspect);
+        return centre(feltEl.querySelector(`[data-seat="${seat}"] .seat-chips`)) ?? centre(seatEl(seat)) ?? { x: pos.x, y: pos.y };
+      };
+
+      // A bet or blind: chips are tossed from the seat to its bet spot.
+      for (const x of h.players) {
+        if (!x) continue;
+        const before = isNewHand ? 0 : (ph?.players[x.seat]?.streetBet ?? 0);
+        if (x.streetBet > before && h.street === (isNewHand ? h.street : ph!.street)) {
+          // All in: the whole stack is pushed forward, slowly, in columns.
+          const allInNow = x.allIn && !ph?.players[x.seat]?.allIn && !isNewHand;
+          if (allInNow) {
+            fly(stackSpot(x.seat), betSpot(x.seat), x.streetBet - before, 0, 820, true);
+            play('chip', 60);
+            play('chip', 260);
+            play('chip', 520);
+          } else fly(stackSpot(x.seat), betSpot(x.seat), x.streetBet - before, 0, 340);
+        }
+      }
+
+      if (ph && ph.number === h.number) {
+        const justCompleted = ph.phase !== 'COMPLETE' && h.phase === 'COMPLETE';
+        const betsOut = ph.players.filter((x): x is HandSeat => !!x && x.streetBet > 0);
+        const streetClosed = betsOut.length > 0 && h.players.every((x) => !x || x.streetBet === 0);
+        // The street is over: every bet slides into the middle.
+        if (streetClosed || (justCompleted && betsOut.length > 0)) {
+          for (const b of betsOut) fly(betSpot(b.seat), pot, b.streetBet, 0, 420);
+          chipSpots.current.bets.clear();
+          play('chip', 120);
+          bump(potRef.current, 470);
+        }
+        // The pot is pushed to the winner(s).
+        if (justCompleted && h.result) {
+          const won = new Map<number, number>();
+          for (const pot of h.result.pots) for (const w of pot.winners) won.set(w.seat, (won.get(w.seat) ?? 0) + w.amount);
+          const start = betsOut.length ? 520 : 120;
+          const newBursts: Burst[] = [];
+          for (const [seat, amount] of won) {
+            if (amount <= 0) continue;
+            const pos = layout(seat, hero, n, portrait, aspect);
+            fly(pot, stackSpot(seat), amount, start, 620);
+            bump(feltEl.querySelector(`[data-seat="${seat}"] .seat-chips`) ?? seatEl(seat), start + 640, 0.12);
+            if (seat === hero && (h.result.net[hero] ?? 0) > 0)
+              newBursts.push({ id: flightId++, x: pos.x, y: pos.y, delay: start + 620 });
+          }
+          if (newBursts.length) {
+            setBursts((bs) => [...bs, ...newBursts]);
+            const ids = new Set(newBursts.map((x) => x.id));
+            setTimeout(() => setBursts((bs) => bs.filter((x) => !ids.has(x.id))), 2600);
+          }
+        }
+      }
+      if (out.length) {
+        setFlights((fs) => [...fs, ...out]);
+        const ids = new Set(out.map((x) => x.id));
+        setTimeout(() => setFlights((fs) => fs.filter((x) => !ids.has(x.id))), 2000);
+      }
+    }
+
+    if (ph && ph.number === h.number && ph.phase !== 'COMPLETE' && h.phase === 'COMPLETE' && h.result) {
+      const heroNet = h.result.net[hero] ?? 0;
+      if (heroNet > 0) play('win', 700);
+      else play('chip', 650);
+      lines.push(...resultLines(state, h.result, fmt));
+    }
+
+    if (h.toAct === hero && h.phase === 'BET' && prev.hand?.toAct !== hero) lines.push('Your turn.');
+    if (lines.length) setAnnouncement(lines.join(' '));
+  }, [state, fmt, hero, n, portrait, aspect]);
+
+  // ---- derived view data -------------------------------------------------------------
+  const middlePot = useMemo(() => {
+    if (!hand || complete) return 0;
+    let total = 0;
+    for (const p of hand.players) if (p) total += p.committed - p.streetBet;
+    return total;
+  }, [hand, complete]);
+
+  const wonBySeat = useMemo(() => {
+    const won = new Map<number, number>();
+    for (const pot of result?.pots ?? []) {
+      for (const w of pot.winners) won.set(w.seat, (won.get(w.seat) ?? 0) + w.amount);
+    }
+    return won;
+  }, [result]);
+
+  // The winning five cards of the main pot's winner(s) at showdown.
+  const highlight = useMemo(() => {
+    const set = new Set<Card>();
+    if (!hand || !result || hand.board.length < 5) return set;
+    const main = result.pots[0];
+    if (!main || main.score === null) return set;
+    for (const w of main.winners) {
+      const shown = hand.players[w.seat]?.shown;
+      if (shown) for (const c of bestFive([...shown, ...hand.board])) set.add(c);
+    }
+    return set;
+  }, [hand, result]);
+
+  // The cards making the hero's current hand, while the hand is live.
+  const mine = useMemo(() => {
+    if (!hand || complete || !heroHs?.hole || heroHs.folded || hand.board.length < 3) return new Set<Card>();
+    return new Set(madeCards([...heroHs.hole, ...hand.board]));
+  }, [hand, complete, heroHs]);
+
+  // Deal order: one card at a time clockwise from the left of the button.
+  const dealOrder = useMemo(() => {
+    if (!hand) return [];
+    return Array.from({ length: n }, (_, i) => (hand.button + 1 + i) % n).filter((s) => hand.players[s]);
+  }, [hand, n]);
+
+  // Cards gone from the deck: two per player once dealt, the board, and a burn before each street.
+  const board = hand?.board.length ?? 0;
+  const burns = board >= 3 ? board - 2 : 0;
+  const dealtCount = hand ? (cardsDealt ? hand.players.filter(Boolean).length * 2 : 0) + board + burns : 0;
+  // The discard pile: burns, plus the cards of every opponent who folded or mucked.
+  const thrownIn = cardsDealt
+    ? (hand?.players.filter((p) => p && ((p.folded && p.seat !== hero) || p.mucked)).length ?? 0) * 2
+    : 0;
+  const discards = burns + thrownIn;
+
+  const visibleCards = (hs: HandSeat | null, seat: number): Card[] | null => {
+    if (!hs) return null;
+    if (hs.shown) return hs.shown;
+    if (seat === hero) return hs.hole;
+    return null;
+  };
+
+  const handLabel = (hs: HandSeat | null, seat: number): string | null => {
+    if (!hand || !hs || hs.folded || hs.mucked) return null;
+    const cards = visibleCards(hs, seat);
+    if (!cards || hand.board.length < 3) return null;
+    if (seat !== hero && !hs.shown) return null;
+    return describe(evaluate([...cards, ...hand.board]));
+  };
+
+  const onAct = (a: Action) => {
+    const err = controller.act(a);
+    if (err) setError(err);
+  };
+
+  const headline = result ? resultLines(state, result, fmt) : [];
+
+  /** Online states that replace the usual controls: connecting, picking a seat, waiting to start. */
+  const onlineDock = (o: OnlineInfo): ReactNode => {
+    if (o.ended)
+      return (
+        <Dock caption="The host ended the game">
+          <button className="btn btn-call" type="button" onClick={() => setResultsClosed(false)}>
+            Results and who owes what
+          </button>
+        </Dock>
+      );
+    if (o.missing)
+      return (
+        <Dock caption="This table doesn't exist. Check the link, or create a new table.">
+          <button className="btn btn-call" type="button" onClick={onLeave}>
+            Back to lobby
+          </button>
+        </Dock>
+      );
+    if (o.status === 'connecting')
+      return (
+        <Dock tone="quiet">
+          <DockStatus>Connecting…</DockStatus>
+        </Dock>
+      );
+    if (!o.seated)
+      return o.freeSeats.length ? (
+        <Dock caption="Enter your name, then pick an open seat">
+          <JoinName />
+        </Dock>
+      ) : (
+        <Dock tone="quiet">
+          <DockStatus>The table is full · Watching</DockStatus>
+        </Dock>
+      );
+    if (!o.started)
+      return o.isHost ? (
+        <Dock
+          caption={
+            o.canStart
+              ? 'Everyone in? Start dealing.'
+              : 'Only one player is ready, so waiting for other players · Share the invite link'
+          }
+        >
+          <Invite link={o.link} big />
+          <button className="btn btn-raise" type="button" disabled={!o.canStart} onClick={() => controller.start?.()}>
+            Start game
+          </button>
+        </Dock>
+      ) : (
+        <Dock tone="quiet">
+          <DockStatus>Waiting for the host to start</DockStatus>
+        </Dock>
+      );
+    // Ready check between hands (for players who'd be dealt in).
+    const waiting = o.waitingForReady;
+    const heroDealtIn = eligibleSeats(state).includes(hero);
+    if (waiting && waiting.length > 0 && heroDealtIn && eligibleSeats(state).length >= 2) {
+      const others = waiting.filter((s) => s !== hero).map((s) => state.seats[s]?.name ?? `Seat ${s + 1}`);
+      if (waiting.includes(hero))
+        return (
+          <Dock caption={others.length ? `Ready for the next hand? · Also waiting for ${listNames(others)}` : 'Ready for the next hand?'}>
+            <button className="btn btn-raise" type="button" onClick={() => controller.ready?.()}>
+              I'm ready
+            </button>
+          </Dock>
+        );
+      return (
+        <Dock tone={o.isHost && o.readyCount >= 2 ? undefined : 'quiet'} caption={o.isHost && o.readyCount >= 2 ? `You're ready · Waiting for ${listNames(others)}` : undefined}>
+          {o.isHost && o.readyCount >= 2 ? (
+            <button className="btn btn-call" type="button" onClick={() => controller.dealNow?.()} title="They're sat out and can sit back in">
+              Deal without {others.length === 1 ? 'them' : 'them all'}
+            </button>
+          ) : (
+            <DockStatus>You're ready · Waiting for {listNames(others)}</DockStatus>
+          )}
+        </Dock>
+      );
+    }
+    return null;
+  };
+  const facingBet = !!hand && !!heroHs && hand.currentBet > heroHs.streetBet;
+  const heroInHand = !!heroHs && !heroHs.folded && !complete;
+  // Between hands with fewer than two players able to play (others sat out, left or busted): no
+  // hand can start until someone comes back.
+  const onlyOneReady = (!online || online.started) && !handInProgress(state) && eligibleSeats(state).length < 2;
+  const waitingTurn = heroInHand && hand?.phase === 'BET' && hand.toAct !== hero && !heroHs.allIn;
+  // Facing a bet on your turn: the price of calling, and how often you must win. Next to the
+  // buttons you decide with (just above the controls), never over the cards.
+  const oddsBanner = settings.showOdds && legal && legal.callAmount > 0 && hand && (
+    <div className="odds-banner" key={`${hand.number}-${legal.currentBet}`} role="status">
+      Call {fmt(legal.callAmount)} to win {fmt(potTotal(hand))} ·{' '}
+      <b>{Math.round((legal.callAmount / (potTotal(hand) + legal.callAmount)) * 100)}%</b> equity
+    </div>
+  );
+  const blindsLine =
+    `Blinds ${fmt(state.config.smallBlind)}/${fmt(state.config.bigBlind)}` +
+    (state.config.ante > 0 ? ` · Ante ${fmt(state.config.ante)}` : '') +
+    (hand ? ` · Hand #${hand.number}` : '');
+
+  return (
+    <FmtContext.Provider value={fmt}>
+      <div
+        className={`table-screen ${compactUi ? 'table-compact' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
+        onPointerDown={unlockAudio}
+      >
+        {/* No top bar: the table menu floats over the table's top-right corner. */}
+        <div className="table-fab">
+          {online && online.status === 'reconnecting' && (
+            <span className="net-status">Reconnecting…</span>
+          )}
+          <SettingsMenu
+            floating
+            info={{ name, sub: blindsLine }}
+            onInvite={online ? () => setInviteOpen(true) : undefined}
+            sitOut={
+              heroPlayer
+                ? { out: heroPlayer.sittingOut, toggle: () => (heroPlayer.sittingOut ? controller.sitIn() : controller.sitOut()) }
+                : undefined
+            }
+            onHistory={() => setHistoryOpen((o) => !o)}
+            onEndGame={online?.isHost && online.started && !online.ending && controller.endGame ? () => controller.endGame!() : undefined}
+            onExport={controller.exportSession ? () => downloadJson(`fair-poker-${online?.tableId ?? 'session'}.json`, controller.exportSession!()) : undefined}
+            onVerify={
+              controller.verify
+                ? () => {
+                    setReport('running');
+                    void controller.verify!().then(setReport);
+                  }
+                : undefined
+            }
+            online={!!online}
+            heroInHand={heroInHand}
+            onLeave={onLeave}
+          />
+        </div>
+        {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
+
+        {online?.halt && (
+          <div className="halt-banner" role="alert">
+            <div>
+              <b>This table has stopped: the relay broke the rules.</b> {online.halt.reason}. The hand in progress was void
+              and stacks restored. Export the session to keep playing on a new table from the last finished hand.
+            </div>
+            <div className="halt-actions">
+              <button className="chip-btn" type="button" onClick={() => downloadText(`fair-poker-halt-${online.tableId}.json`, online.halt!.proof)}>
+                Download proof
+              </button>
+              <button className="chip-btn" type="button" onClick={() => downloadJson(`fair-poker-${online.tableId}.json`, controller.exportSession!())}>
+                Export session
+              </button>
+            </div>
+          </div>
+        )}
+
+        <main className="table-area">
+          <div className={`felt-wrap ${portrait ? 'portrait' : 'landscape'} ${short ? 'short' : ''} ${(portrait || short) && n >= 7 ? 'crowded' : ''}`}>
+            <div
+              className="felt"
+              ref={feltRef}
+              style={
+                {
+                  // Rail and wood thickness in px, the same all the way round the racetrack.
+                  '--rail': `${(portrait ? RAIL.portrait * felt.w : RAIL.landscape * felt.h).toFixed(1)}px`,
+                  '--wood': `${(WOOD * Math.min(felt.w, felt.h)).toFixed(1)}px`,
+                  '--logo': `${(Math.min(felt.w, felt.h * 2) * 0.034).toFixed(1)}px`,
+                  // The betting line runs between the players' stacks (outside it) and their
+                  // bets (inside), measured in from the felt's edge.
+                  // (On a wide table the line has more room at its two ends than along its sides.)
+                  '--line-y': `${((portrait ? BET_LINE.portrait : BET_LINE.landscape) * felt.h).toFixed(1)}px`,
+                  '--line-x': `${((portrait ? BET_LINE.portrait : BET_LINE.landscapeEnds) * felt.h).toFixed(1)}px`,
+                  // Players' chips scale with the table, so stacks stay clear of the line on small screens.
+                  '--seat-chip': `${Math.max(12, Math.min(18, felt.h * 0.03)).toFixed(1)}px`,
+                  '--s': seatScale.toFixed(3),
+                  '--s-hero': heroScale.toFixed(3),
+                } as CSSProperties
+              }
+            >
+              {/* The table itself: padded rail, wooden racetrack, felt with its betting line and logo. */}
+              <div className="table-rail" aria-hidden />
+              <div className="table-wood" aria-hidden />
+              <div className="table-felt" aria-hidden>
+                <div className="table-line" />
+                <div className="table-logo">
+                  Fair <span>♠</span> Poker
+                </div>
+              </div>
+
+              <div className="table-center">
+                <div className="pot-row" ref={potRef}>
+                  {middlePot > 0 && (
+                    <div className="pot" key={hand?.number}>
+                      <ChipStack amount={middlePot} variant="pot" />
+                    </div>
+                  )}
+                </div>
+                <div className="board">
+                  <Deck
+                    ref={deckRef}
+                    handNumber={hand?.number ?? 0}
+                    remaining={52 - dealtCount}
+                    shuffling={shuffling}
+                    burnKey={burns > 0 ? `${hand!.number}-${board}` : null}
+                    burnMs={burnMs()}
+                  />
+                  <DiscardPile ref={pileRef} handNumber={hand?.number ?? 0} count={discards} />
+                  <ShuffleShow active={shuffling} deckRef={deckRef} pileRef={pileRef} />
+                  {Array.from({ length: 5 }, (_, i) => {
+                    const c = hand?.board[i];
+                    // The flop slides off the deck as a pile to the first slot, fans out, then
+                    // turns over; the turn and river slide off the deck and turn over.
+                    const flop = i < 3;
+                    // The newest street comes off the deck once its burn card is on the pile.
+                    // (Only ever shortened afterwards, so a finished card never replays.)
+                    const newest = flop ? board === 3 : board === i + 1;
+                    // In an all-in runout the new cards wait a moment longer, then turn over slowly.
+                    const slow = newest && !!hand?.runout;
+                    const wait = newest ? burnMs() + (slow ? RUNOUT.flipWaitMs * speedFactor() : 0) : 0;
+                    return c !== undefined ? (
+                      <PlayingCard
+                        key={`${hand!.number}-${i}`}
+                        card={c}
+                        size="md"
+                        index={i}
+                        delay={wait}
+                        flipDelay={wait + (flop ? 760 + i * 110 : 520)}
+                        highlight={highlight.has(c)}
+                        mine={mine.has(c)}
+                        dim={highlight.size > 0 && !highlight.has(c)}
+                        className={`board-card ${flop ? 'board-flop' : 'board-drop'} ${slow ? 'board-slow' : ''}`}
+                      />
+                    ) : (
+                      <CardSlot key={i} size="md" />
+                    );
+                  })}
+                  {/* The five card outlines are printed on the felt, under the cards: they stay
+                      while cards are dealt onto them, like a casino table's markings. (Last, so the
+                      cards' order among the board's children is unchanged.) */}
+                  <div className="board-prints" aria-hidden>
+                    {Array.from({ length: 5 }, (_, i) => (
+                      <span key={i} className="board-print" />
+                    ))}
+                  </div>
+                </div>
+                <div className="center-message">
+                  {shuffling && (
+                    <span className="shuffling">
+                      Shuffling…
+                    </span>
+                  )}
+                  {complete && headline.length > 0 && (
+                    <div className={`result-banner ${(result?.net[hero] ?? 0) > 0 ? 'result-hero' : ''}`}>
+                      {headline.slice(0, 3).map((l, i) => (
+                        <div key={i} className={i === 0 ? 'result-main' : 'result-sub'}>
+                          {l}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {online &&
+                !online.seated &&
+                online.status === 'live' &&
+                online.freeSeats.map((seat) => {
+                  const pos = layout(seat, hero, n, portrait, aspect);
+                  return (
+                    <button
+                      key={`open-${seat}`}
+                      type="button"
+                      className="seat-open"
+                      style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
+                      onClick={() => {
+                        const who = savedName();
+                        if (!who) {
+                          setError('Enter your name first');
+                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
+                          return;
+                        }
+                        controller.takeSeat?.(seat, who);
+                      }}
+                    >
+                      Sit here
+                    </button>
+                  );
+                })}
+
+              {state.seats.map((player, seat) => {
+                if (!player) return null;
+                const hs = hand?.players[seat] ?? null;
+                const pos = layout(seat, hero, n, portrait, aspect);
+                const isWinner = complete && (result?.net[seat] ?? 0) > 0;
+                const won = isWinner ? (wonBySeat.get(seat) ?? 0) : 0;
+                const k = Math.max(0, dealOrder.indexOf(seat));
+                return (
+                  <Seat
+                    key={seat}
+                    seat={seat}
+                    player={player}
+                    hs={hs}
+                    isHero={seat === hero}
+                    isActing={!!hand && !complete && hand.toAct === seat}
+                    deadline={deadline}
+                    turnMs={turnMs}
+                    visibleCards={visibleCards(hs, seat)}
+                    highlight={highlight}
+                    mine={mine}
+                    won={won}
+                    isWinner={isWinner}
+                    handLabel={handLabel(hs, seat)}
+                    handComplete={complete}
+                    cardsDealt={cardsDealt}
+                    x={pos.x}
+                    y={pos.y}
+                    // In the seat's own (scaled) units, so the cards still fly from the deck.
+                    dealFrom={{
+                      x: ((deckAt.x - pos.x) / 100) * felt.w / (seat === hero ? heroScale : seatScale),
+                      y: ((deckAt.y - pos.y) / 100) * felt.h / (seat === hero ? heroScale : seatScale),
+                    }}
+                    muckTo={{
+                      x: ((pileAt.x - pos.x) / 100) * felt.w / (seat === hero ? heroScale : seatScale),
+                      y: ((pileAt.y - pos.y) / 100) * felt.h / (seat === hero ? heroScale : seatScale),
+                    }}
+                    dealDelays={[k * dealCardMs(), (k + dealOrder.length) * dealCardMs()]}
+                    side={pos.side}
+                    smallBlind={state.config.smallBlind}
+                    compact={portrait || short}
+                    pileSide={pileSide(pos.side, pos.x, portrait, pos.level)}
+                    upper={pos.y < 50}
+                    offline={online?.offline.includes(seat)}
+                  />
+                );
+              })}
+
+              {hand &&
+                !complete &&
+                hand.players.map((hs) => {
+                  if (!hs || hs.streetBet <= 0) return null;
+                  const pos = layout(hs.seat, hero, n, portrait, aspect);
+                  return (
+                    <div className="bet" key={`bet-${hs.seat}`} data-bet={hs.seat} style={{ left: `${pos.betX}%`, top: `${pos.betY}%` }}>
+                      <ChipStack amount={hs.streetBet} />
+                    </div>
+                  );
+                })}
+
+              {flights.map((f) => (
+                <div
+                  key={f.id}
+                  className={`flight ${f.push ? 'flight-push' : ''}`}
+                  style={
+                    {
+                      left: `${f.from.x}%`,
+                      top: `${f.from.y}%`,
+                      '--dx': `${f.dx}px`,
+                      '--dy': `${f.dy}px`,
+                      '--dur': `${f.duration}ms`,
+                      '--lift': `${Math.min(60, 14 + Math.hypot(f.dx, f.dy) * 0.12)}px`,
+                    } as CSSProperties
+                  }
+                  aria-hidden
+                >
+                  {f.chips.map((v, j) =>
+                    f.push ? (
+                      // Pushed as one: chips stacked in three columns, all moving together.
+                      <span
+                        key={j}
+                        className="flight-chip"
+                        style={{ animationDelay: `${f.delay}ms`, marginLeft: `${((j % 3) - 1) * 22}px`, marginTop: `${-Math.floor(j / 3) * 4}px` }}
+                      >
+                        <Chip value={v} />
+                      </span>
+                    ) : (
+                      <span key={j} className="flight-chip" style={{ animationDelay: `${f.delay + j * 55}ms` }}>
+                        <Chip value={v} style={{ animationDelay: `${f.delay + j * 55}ms` }} />
+                      </span>
+                    ),
+                  )}
+                </div>
+              ))}
+
+              {bursts.map((b) => (
+                <div key={b.id} className="burst" style={{ left: `${b.x}%`, top: `${b.y}%` }} aria-hidden>
+                  {Array.from({ length: SPARKS }, (_, j) => (
+                    <span
+                      key={j}
+                      className="spark"
+                      style={
+                        {
+                          '--a': `${(360 / SPARKS) * j + (j % 2) * 9}deg`,
+                          '--r': `${j % 2 ? 46 : 70}px`,
+                          animationDelay: `${b.delay + (j % 3) * 40}ms`,
+                        } as CSSProperties
+                      }
+                    />
+                  ))}
+                  <span className="burst-ring" style={{ animationDelay: `${b.delay}ms` }} />
+                </div>
+              ))}
+
+              {hand && (
+                <div
+                  className="dealer-button"
+                  style={{
+                    left: `${layout(hand.button, hero, n, portrait, aspect).buttonX}%`,
+                    top: `${layout(hand.button, hero, n, portrait, aspect).buttonY}%`,
+                  }}
+                  title="Dealer button"
+                >
+                  D
+                </div>
+              )}
+            </div>
+          </div>
+        </main>
+
+        {/* Your turn fills the controls; every other state sits in the middle of them. */}
+        <footer className={`controls ${legal ? '' : 'controls-centred'} ${hurry && legal ? 'controls-hurry' : ''} ${urgent && legal ? 'controls-urgent' : ''}`}>
+          {error ? (
+            <div className="toast">{error}</div>
+          ) : online?.ending && !online.ended ? (
+            <div className="toast toast-info" role="status">
+              The host ended the game · this is the last hand
+            </div>
+          ) : (
+            heroInHand &&
+            heroPlayer?.sittingOut && (
+              // Sitting out takes effect between hands: this one is played out first.
+              <div className="toast toast-info" role="status">
+                You'll sit out after this hand · <b>S</b> to stay in
+              </div>
+            )
+          )}
+          {!(online && onlineDock(online)) && oddsBanner}
+          {online && onlineDock(online) ? (
+            onlineDock(online)
+          ) : legal ? (
+            <ActionBar
+              legal={legal}
+              pot={hand ? potTotal(hand) : 0}
+              bigBlind={state.config.bigBlind}
+              onAct={onAct}
+            />
+          ) : waitingTurn ? (
+            <PreActions
+              value={preAction}
+              facingBet={facingBet}
+              callAmount={hand && heroHs ? hand.currentBet - heroHs.streetBet : 0}
+              waitingFor={hand && hand.toAct !== null ? (state.seats[hand.toAct]?.name ?? null) : null}
+              onChange={(p) => controller.setPreAction(p)}
+            />
+          ) : heroPlayer && heroPlayer.stack === 0 && !heroInHand ? (
+            <Dock caption="You're out of chips">
+              <button className="btn btn-raise" type="button" onClick={() => controller.rebuy()}>
+                Rebuy <span className="btn-amount">{fmt(state.config.startingStack)}</span>
+              </button>
+            </Dock>
+          ) : heroPlayer?.sittingOut && !heroInHand ? (
+            <Dock caption="You're sitting out · The game carries on without you">
+              <button className="btn btn-call" type="button" onClick={() => controller.sitIn()}>
+                Sit back in
+              </button>
+            </Dock>
+          ) : (
+            <Dock tone="quiet">
+              <DockStatus>
+                {onlyOneReady
+                  ? 'Only one player is ready, so waiting for other players'
+                  : heroHs?.allIn && !complete
+                  ? 'You are all-in'
+                  : heroHs?.folded && !complete
+                    ? 'Folded · Waiting for the next hand'
+                    : complete
+                      ? 'Next hand shortly…'
+                      : shuffling
+                        ? 'Shuffling…'
+                        : 'Waiting for the next hand'}
+              </DockStatus>
+            </Dock>
+          )}
+        </footer>
+
+        {historyOpen && (
+          <HandLog current={state} history={history} receipts={online?.receipts} onClose={() => setHistoryOpen(false)} />
+        )}
+
+        {report && !(online?.ended && !resultsClosed) && <VerifyPanel report={report} onClose={() => setReport(null)} />}
+
+        {online?.ended && !resultsClosed && (
+          <GameOver
+            online={online}
+            report={report}
+            onVerify={() => {
+              if (!controller.verify) return;
+              setReport('running');
+              void controller.verify().then(setReport);
+            }}
+            onExport={controller.exportSession ? () => downloadJson(`fair-poker-${online.tableId}.json`, controller.exportSession!()) : undefined}
+            onClose={() => setResultsClosed(true)}
+            onLeave={onLeave}
+          />
+        )}
+
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </div>
+      </div>
+    </FmtContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------------------------
+
+interface DeckProps {
+  handNumber: number;
+  /** Cards left in the deck; it gets thinner as they go. */
+  remaining: number;
+  shuffling: boolean;
+  /** Changes for each burn: the top card flies to the discard pile before a street is dealt. */
+  burnKey: string | null;
+  burnMs: number;
+}
+
+/** The face-down deck beside the board. */
+const Deck = forwardRef<HTMLDivElement, DeckProps>(function Deck({ remaining, shuffling, burnKey, burnMs }, ref) {
+  const layers = Math.max(1, Math.min(7, Math.ceil(remaining / 8)));
+  return (
+    <div className={`deck ${shuffling ? 'deck-shuffling' : ''}`} ref={ref} aria-hidden>
+      {Array.from({ length: layers }, (_, k) => (
+        <span key={k} className="deck-card deck-layer" style={{ '--k': k } as CSSProperties} />
+      ))}
+      {burnKey && (
+        <span key={burnKey} className="deck-card burn-card" style={{ '--burn-ms': `${burnMs}ms` } as CSSProperties} />
+      )}
+    </div>
+  );
+});
+
+/**
+ * The discard pile next to the deck, as in a home game: burn cards and folded hands,
+ * thrown in loosely. Each card's angle and offset come from its position in the pile,
+ * so the pile doesn't reshuffle itself as it grows. It is gathered up for the next hand.
+ */
+const DiscardPile = forwardRef<HTMLDivElement, { handNumber: number; count: number }>(function DiscardPile(
+  { handNumber, count },
+  ref,
+) {
+  const shown = Math.min(count, 14);
+  return (
+    <div className="discards" ref={ref} aria-hidden>
+      {Array.from({ length: shown }, (_, i) => {
+        const turn = ((i * 47 + 11) % 44) - 22;
+        const dx = (((i * 29 + 5) % 13) - 6) * 0.05;
+        const dy = (((i * 17 + 3) % 11) - 5) * 0.05;
+        return (
+          <span
+            key={`${handNumber}-${i}`}
+            className="deck-card discard-card"
+            style={{ rotate: `${turn}deg`, translate: `${dx}em ${dy}em` } as CSSProperties}
+          />
+        );
+      })}
+    </div>
+  );
+});
+
+interface SettingsProps {
+  /** Phones: a round button floating over the table, and the top bar's items in the menu. */
+  floating?: boolean;
+  info?: { name: string; sub: string };
+  onInvite?: () => void;
+  sitOut?: { out: boolean; toggle: () => void };
+  onHistory?: () => void;
+  /** Host: end the game for everyone. */
+  onEndGame?: () => void;
+  online: boolean;
+  onExport?: () => void;
+  onVerify?: () => void;
+  heroInHand: boolean;
+  onLeave: () => void;
+}
+
+const SPEEDS: { id: Speed; label: string }[] = [
+  { id: 'relaxed', label: 'Relaxed' },
+  { id: 'normal', label: 'Normal' },
+  { id: 'fast', label: 'Fast' },
+];
+
+function SettingsMenu({ floating, info, onInvite, sitOut, onHistory, onEndGame, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+  const settings = useSettings();
+  const mics = useMicrophones();
+  const [open, setOpen] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmLeave(false);
+      setConfirmEnd(false);
+      return;
+    }
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
+      if (e instanceof MouseEvent && (e.target as Element).closest('.settings')) return;
+      setOpen(false);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', close);
+    };
+  }, [open]);
+
+  const toggle = (label: string, checked: boolean, onClick: () => void) => (
+    <button className="settings-item" role="menuitemcheckbox" aria-checked={checked} onClick={onClick} type="button">
+      <span>{label}</span>
+      <span className="switch" aria-hidden />
+    </button>
+  );
+
+  return (
+    <div className="settings">
+      <button
+        className={floating ? 'fab-btn' : 'chip-btn'}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Table menu"
+        onClick={() => setOpen((o) => !o)}
+      >
+        {floating ? <GearIcon /> : '⋯'}
+      </button>
+      {open && (
+        <div className="settings-menu" role="menu">
+          {info && (
+            <div className="settings-info">
+              <div className="settings-info-name">{info.name}</div>
+              <div className="settings-info-sub">{info.sub}</div>
+            </div>
+          )}
+          {(onInvite || sitOut || onHistory) && (
+            <>
+              {onInvite && (
+                <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onInvite(); }}>
+                  <span>Invite friends</span>
+                </button>
+              )}
+              {sitOut && (
+                <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); sitOut.toggle(); }}>
+                  <span>{sitOut.out ? 'Sit back in' : 'Sit out'}</span>
+                  <kbd>S</kbd>
+                </button>
+              )}
+              {onHistory && (
+                <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onHistory(); }}>
+                  <span>Hand history</span>
+                  <kbd>H</kbd>
+                </button>
+              )}
+              <div className="settings-divider" />
+            </>
+          )}
+          <div className="settings-group">Display</div>
+          {toggle('Amounts in chips', settings.amounts === 'chips', () =>
+            updateSettings({ amounts: settings.amounts === 'chips' ? 'money' : 'chips' }),
+          )}
+          {toggle('Pot odds', settings.showOdds, () => updateSettings({ showOdds: !settings.showOdds }))}
+          {toggle('Sound', settings.sound, () => {
+            unlockAudio();
+            updateSettings({ sound: !settings.sound });
+          })}
+
+          <div className="settings-group">Voice commands</div>
+          {toggle('Voice commands', settings.voice, () => updateSettings({ voice: !settings.voice }))}
+          <div className="settings-mic">
+            <span>Confirm delay</span>
+            {/* "Confirm": wait for you to say "OK" or "Confirm" instead of a countdown. */}
+            <div className="segmented" role="radiogroup" aria-label="Seconds before a spoken command goes through">
+              {([0, 1, 2, 3, 'confirm'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  role="radio"
+                  aria-checked={settings.voiceDelay === d}
+                  className={settings.voiceDelay === d ? 'on' : ''}
+                  onClick={() => updateSettings({ voiceDelay: d })}
+                >
+                  {d === 'confirm' ? 'Confirm' : `${d}s`}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="settings-mic">
+            <span>Microphone</span>
+            <select value={settings.micId} onChange={(e) => updateSettings({ micId: e.target.value })}>
+              <option value="default">System default</option>
+              {mics.map((m, i) => (
+                <option key={m.deviceId} value={m.deviceId}>
+                  {m.label || `Microphone ${i + 1}`}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="settings-group">Animation speed</div>
+          <div className="settings-speed segmented" role="radiogroup" aria-label="Game speed">
+            {SPEEDS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                role="radio"
+                aria-checked={settings.speed === s.id}
+                className={settings.speed === s.id ? 'on' : ''}
+                onClick={() => updateSettings({ speed: s.id })}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          {(onExport || onVerify) && (
+            <>
+              <div className="settings-group">Session</div>
+              {onVerify && (
+                <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onVerify(); }}>
+                  <span>Verify session</span>
+                </button>
+              )}
+              {onExport && (
+                <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onExport(); }}>
+                  <span>Export session</span>
+                </button>
+              )}
+            </>
+          )}
+
+          <div className="settings-divider" />
+          {onEndGame &&
+            (confirmEnd ? (
+              <div className="settings-confirm">
+                <span>End the game for everyone? A hand in progress is played out first, then everyone sees the results.</span>
+                <div>
+                  <button className="chip-btn" type="button" onClick={() => setConfirmEnd(false)}>
+                    Keep playing
+                  </button>
+                  <button
+                    className="chip-btn chip-btn-danger"
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onEndGame();
+                    }}
+                  >
+                    End game
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button className="settings-item" role="menuitem" type="button" onClick={() => setConfirmEnd(true)}>
+                <span>End game</span>
+              </button>
+            ))}
+          {confirmLeave ? (
+            <div className="settings-confirm">
+              <span>Leave mid-hand? You'll fold.</span>
+              <div>
+                <button className="chip-btn" type="button" onClick={() => setConfirmLeave(false)}>
+                  Stay
+                </button>
+                <button className="chip-btn chip-btn-danger" type="button" onClick={onLeave}>
+                  Leave
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              className="settings-item"
+              role="menuitem"
+              type="button"
+              onClick={() => (heroInHand ? setConfirmLeave(true) : onLeave())}
+            >
+              <span>Leave table</span>
+            </button>
+          )}
+          <div className="settings-divider" />
+          <BuildBadge />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The name you play under, remembered from the lobby. */
+function savedName(): string {
+  try {
+    return String(JSON.parse(localStorage.getItem('fairpoker.lobby') ?? '{}').heroName ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function saveName(heroName: string): void {
+  try {
+    const saved = JSON.parse(localStorage.getItem('fairpoker.lobby') ?? '{}');
+    localStorage.setItem('fairpoker.lobby', JSON.stringify({ ...saved, heroName }));
+  } catch {
+    // Storage unavailable: you'll be asked again next time.
+  }
+}
+
+/** Your name, before taking a seat at an online table. */
+function JoinName() {
+  const [value, setValue] = useState(savedName);
+  return (
+    <label className="join-field">
+      <span className="visually-hidden">Your name</span>
+      <input
+        className="join-name amount-input"
+        value={value}
+        maxLength={24}
+        placeholder="Your name"
+        autoFocus={!value}
+        onChange={(e) => {
+          setValue(e.target.value);
+          saveName(e.target.value.trim());
+        }}
+      />
+    </label>
+  );
+}
+
+/** "Ben", "Ben and Chloe", "Ben, Chloe and Dev". */
+function listNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+function downloadText(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadJson(name: string, value: unknown): void {
+  downloadText(name, JSON.stringify(value));
+}
+
+/** The result of re-checking the whole session: signatures, chain, every pot, every receipt. */
+function VerifyPanel({ report, onClose }: { report: VerifyReport | 'running'; onClose: () => void }) {
+  return (
+    <div className="verify-panel" role="dialog" aria-label="Session verification">
+      <header>
+        <h2>Verify session</h2>
+        <button className="icon-btn" type="button" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </header>
+      <Verification report={report} />
+    </div>
+  );
+}
+
+/**
+ * The end of a game: everyone's result, who pays whom to settle up, and this device's check of the
+ * whole game (run as soon as it opens).
+ */
+function GameOver({
+  online,
+  report,
+  onVerify,
+  onExport,
+  onClose,
+  onLeave,
+}: {
+  online: OnlineInfo;
+  report: VerifyReport | 'running' | null;
+  onVerify: () => void;
+  onExport?: () => void;
+  onClose: () => void;
+  onLeave: () => void;
+}) {
+  const fmt = useFmt();
+  // Check when the results open, and again as players' signatures on the last hand come in (they
+  // follow the hand by a moment), so the count of hands signed by everyone settles.
+  const last = Math.max(0, ...Object.keys(online.receipts).map(Number));
+  const lastSigned = online.receipts[last]?.signed ?? 0;
+  useEffect(() => {
+    if (report === 'running') return;
+    const t = setTimeout(onVerify, report ? 600 : 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastSigned]);
+  const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : fmt(0));
+  return (
+    <div className="game-over-wrap" role="dialog" aria-modal="true" aria-label="Game over">
+      <div className="game-over">
+        <header>
+          <h2>Game over</h2>
+          <button className="icon-btn" type="button" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </header>
+
+        <section>
+          <h3>Results</h3>
+          <table className="go-results">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Bought in</th>
+                <th>Ended with</th>
+                <th>Net</th>
+              </tr>
+            </thead>
+            <tbody>
+              {online.ledger.map((p) => (
+                <tr key={p.pub} className={p.me ? 'go-me' : ''}>
+                  <td>
+                    {p.name}
+                    {p.me && <span className="you-tag">You</span>}
+                  </td>
+                  <td>{fmt(p.bought)}</td>
+                  <td>{fmt(p.cashed + p.stack)}</td>
+                  <td className={p.net > 0 ? 'go-up' : p.net < 0 ? 'go-down' : ''}>{signed(p.net)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        <section>
+          <h3>To settle up</h3>
+          {online.settlement.length === 0 ? (
+            <p className="go-square">Everyone is square: nobody owes anything.</p>
+          ) : (
+            <ul className="go-pay">
+              {online.settlement.map((t, i) => (
+                <li key={i} className={t.fromMe || t.toMe ? 'go-me' : ''}>
+                  <b>{t.fromMe ? 'You' : t.from}</b> {t.fromMe ? 'pay' : 'pays'} <b>{t.toMe ? 'you' : t.to}</b>{' '}
+                  <span className="go-amount">{fmt(t.amount)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section>
+          <h3>Was it fair?</h3>
+          <Verification report={report ?? 'running'} />
+        </section>
+
+        <footer>
+          {onExport && (
+            <button className="btn" type="button" onClick={onExport}>
+              Export session
+            </button>
+          )}
+          <button className="btn btn-call" type="button" onClick={onLeave}>
+            Leave
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+/** A gear: the table menu's button on phones. */
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z" />
+    </svg>
+  );
+}

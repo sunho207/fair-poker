@@ -1,0 +1,19 @@
+{
+  "name": "@fairpoker/relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787 --ip 127.0.0.1",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "wrangler": "^4.173.1"
+  },
+  "dependencies": {
+    "@fairpoker/core": "*"
+  }
+}

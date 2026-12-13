@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+.vite/
+coverage/
+test-results/
+playwright-report/
+
+# Local secrets (API keys): never committed
+.env
+.env.*
+!.env.example
+
+# Wrangler local state
+.wrangler/

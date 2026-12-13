@@ -1,0 +1,214 @@
+# Fair Poker
+
+No-limit Texas hold'em for private tables of friends, where nobody (not the host, not the server, not the site's operator) can see a hidden card, choose the order of the deck, or change what happened. Every card is dealt by mental poker: the players shuffle the deck together, each with a zero-knowledge proof, and a card opens only when every player has supplied their share of its key.
+
+Play at **https://sunho207.github.io/fair-poker/**: create a table, send the link, play in the browser. No accounts or installs.
+
+## Contents
+
+- [Guarantees](#guarantees)
+- [Architecture](#architecture)
+- [Cryptography](#cryptography)
+- [Dealing a hand](#dealing-a-hand)
+- [Records and the chain](#records-and-the-chain)
+- [Time and timeouts](#time-and-timeouts)
+- [Faults and settlement](#faults-and-settlement)
+- [Running a table](#running-a-table)
+- [Messages](#messages)
+- [The relay](#the-relay)
+- [Verifying a game](#verifying-a-game)
+- [Releases and deployment](#releases-and-deployment)
+- [Voice commands](#voice-commands)
+- [Development](#development)
+
+## Guarantees
+
+The game is safe against any single cheating party, including the server, as long as at least one player at the table runs an honest client.
+
+| Party | Cannot | Can |
+|---|---|---|
+| The relay (the server) | See any card; choose or change the deck; make, change or drop a move without being caught; show two players different histories without being caught; set time backwards; run its clock fast or hold back a move to time a player out ([below](#time-and-timeouts)) | Refuse service; delay a player's messages by up to a few seconds (indistinguishable from a slow network) |
+| A cheating player | Bias the deck while one other player shuffles honestly; see another player's cards; get a false shuffle or a false card share accepted; time another player out; profit by stalling once cards are dealt | Leave mid-hand (and pay the penalty below) |
+| Everyone | — | Collude outside the game (share cards by phone): no protocol prevents that |
+
+Anything the relay does wrong that can be proven (a forged or altered move, a broken link, time going backwards, two versions of one record) stops the table at once, voids the hand in progress, and gives every player a downloadable proof. A relay whose time runs ahead of real time, or that holds back a move past its deadline, stops the table the same way in each browser that sees it against its own clock ([below](#time-and-timeouts)).
+
+## Architecture
+
+Two parts: a static web app that runs the whole game and all the cryptography in each player's browser, and a relay that only orders, timestamps and forwards messages. Each browser trusts only itself.
+
+```
+ Player browsers (one per player)                         Relay (Cloudflare Worker,
+  game rules, mental poker, keys,   ◀── signed moves ──▶   one Durable Object per table)
+  every check, the full history     ── relay-signed  ──    orders, timestamps, countersigns,
+                                       records             stores; no game logic
+```
+
+| Package | What it is |
+|---|---|
+| `packages/core` | The game: betting engine, side pots, hand evaluator, the table protocol (a deterministic reducer over records), record chain and signatures, session verification. No DOM, no network. |
+| `packages/shuffle-wasm` | The mental poker primitives: ziffle (Rust) compiled to WebAssembly, with a TypeScript API. |
+| `packages/client` | The React app. Each table runs a `NetTable`, which connects to the relay, checks and applies every record, and does this player's cryptographic duties in a Web Worker. |
+| `packages/relay` | The relay Worker. Its logic (`src/core.ts`) has no Cloudflare dependency and is tested in Node. |
+| `packages/verify-cli` | Offline checks: an exported session, a halt proof, the test vectors, a deployed site. |
+| `test-vectors` | Fixed-seed vectors for the shuffle primitives, checked identically in Node and every browser. |
+
+## Cryptography
+
+| Use | Primitive |
+|---|---|
+| A player's identity (seat key) | Ed25519 through Web Crypto, generated in the browser as non-extractable and kept in IndexedDB |
+| The relay's countersignature | Ed25519, one key per table |
+| Hashes | SHA-256 of RFC 8785 canonical JSON, base64url |
+| Cards | ElGamal over secp256k1 (ziffle) |
+| Shuffles | Bayer–Groth (2012) zero-knowledge shuffle proofs: the new deck is a permutation and re-encryption of the old one |
+| Opening a card | Reveal tokens with DLEQ proofs that each token comes from its player's hand key |
+| Owning a hand key | A proof of knowledge of its secret |
+
+Every proof is bound to its table and hand (the context `fairpoker/v2/<table>/<hand>`), so it can't be replayed elsewhere. Every input must be the one canonical encoding of its value: the shuffle module re-encodes and compares, so no two byte strings can verify as the same deck, key, proof or token. Cards are indices 0–51 in the order 2♣ 2♦ 2♥ 2♠ 3♣ … A♠.
+
+The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official crates.io release, unmodified. It is pinned to that exact version, and `Cargo.lock` records its checksum (`ba79285194a16b02512566a9a64d885567646045b144bb0efeef662001cd83a5`). Every party checks proofs with the same WebAssembly build of it: every browser, and `verify-cli` in Node.
+
+## Dealing a hand
+
+1. **Keys.** Each player dealt in sends a fresh hand key with its proof. The first key at or after the hand's start time opens the hand; the rest follow.
+2. **Shuffle.** Starting left of the button, each player in turn shuffles and re-encrypts the deck and sends it with its shuffle proof. Every browser verifies every pass before the next. The deck is uniformly random if any one player shuffled honestly.
+3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
+4. **Betting** works as in any no-limit hold'em game.
+5. **The board.** For each street, every player still at the table sends their tokens for the next cards (players who folded keep doing this automatically), and the cards open for everyone.
+6. **Showdown.** A player shows by sending their own tokens for their hole cards, or mucks. In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
+
+Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand.
+
+## Records and the chain
+
+Players sign **envelopes**: `{ v, table, hand, base, seat key, type, body }` plus an Ed25519 signature over the canonical encoding of the rest. The relay gives each envelope the next sequence number and its own timestamp, links it to the previous record by hash, and countersigns it, producing a **record**. Records form one hash chain per table.
+
+`base` names the record the envelope answers: for a move, the record that made it the player's turn; for keys and shares, the record that opened that phase. Every browser classifies every record the same way:
+
+1. **Equivocation:** a second, different envelope from the same player for the same decision is a fault. An exact repeat is ignored.
+2. **Stale or out of turn:** a move that doesn't answer the open decision, comes from someone else, or is illegal is ignored (kept in the log, never applied).
+3. **Invalid proof:** a key, shuffle or token whose proof fails is a fault by its sender.
+4. Otherwise the record is applied.
+
+A browser halts the table if a record has a bad relay signature, doesn't link to the one before, has a timestamp earlier than the last or ahead of real time ([above](#time-and-timeouts)), carries an envelope whose player signature fails, or builds on a record it never received that the relay can't produce (or produces in a conflicting version). The halt proof is the relay-signed evidence.
+
+When a hand ends, every browser computes the same **hand record**: its result, outcome, final stacks and the hash of the previous hand record. Players sign it as a receipt. Receipts never change a result.
+
+## Time and timeouts
+
+All deadlines are measured in the relay's time (record timestamps): no browser's clock decides a result, and the relay can't set time backwards.
+
+- **Turn:** 15–60 s (chosen at creation). When a browser sees a deadline pass (plus 1 s), it asks the relay for a tick record. If the tick's time is past the deadline, the player checks if possible and otherwise folds. Three timeouts in a row sit the player out.
+- **Cryptographic duties** (keys, shuffle passes, tokens): 30 s. Missing a key or a pass voids the hand; missing tokens after the deal forfeits it (below). A showdown without the player's tokens is a muck.
+- No player can time out another: only relay time against the deadline does. The relay makes at most one tick every 2 s.
+- **The relay is held to real time.** Every browser checks relay time against its own clock while it plays:
+  - Each message a browser sends comes back stamped by the relay. Its send time and that stamp give an upper limit on the relay's clock, and the relay can't raise that limit: its own signed stamps set it.
+  - A record stamped more than 5 s past that limit means the relay's clock ran ahead, for example a tick stamped early to time a player out. The table halts.
+  - The table also halts if a browser sent its answer to a wait more than 5 s before the deadline, but the relay stamped the deadline as passed first: the relay held the answer back.
+  - Slow delivery of records never trips either check: it only makes records look late, never early. A halt voids the hand in progress, so an early timeout never stands.
+  - A clock running ahead is seen by every browser at the table. A held-back move is seen only by the browser that sent it, so that player's table stops and the others carry on without them.
+  - These checks rest on each browser's own clock, so the halt proof shows the records but can't prove the clocks to someone else. Within the 5 s tolerance, the relay can still shift timing as a slow network would.
+
+## Faults and settlement
+
+A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sits the faulting player out, and:
+
+- **Before the hole cards are dealt:** the hand is **void**. Everyone's chips are restored.
+- **After:** the hand is **forfeit**. Each faulting player pays a penalty of the most anyone still in has put in (at least the big blind, at most their stack at the start of the hand). The penalty and folded players' chips are split among the players still in, whose own bets are returned. If nobody is still in, the hand is void.
+
+## Running a table
+
+- **Create** (lobby): name, seats (2–9), blinds, buy-in, turn timer, and between hands either *deal automatically* or *wait for everyone ready*. The table link is the only access control. **Invite** shows the link and a QR code.
+- **Join:** open the link, enter a name, **Sit here**. The host presses **Start game**. A reload or reconnect returns your seat (it belongs to your browser's seat key).
+- **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**. Once two are ready, the host can **deal without** the rest, who are sat out.
+- **During the game:** sit out and back in, rebuy up to the buy-in when below it, or leave (at the end of the hand).
+- **End game** (host): a hand in progress is played out, then no more are dealt. Every player sees the results (bought in, ended with, net), the fewest payments that settle everyone up, and their own browser's verification of the whole game.
+- **Continue elsewhere:** **Export session** saves the full history. **Resume from a session file** starts a new table from its last hand record: players who sit down with the same browser get their stacks back.
+
+## Messages
+
+| Type | From | Body |
+|---|---|---|
+| `CREATE` | host | name, config, relay key, `cards: 'mental'` (required), optional resume record, ready check |
+| `JOIN` | anyone | name, seat |
+| `START` | host | — |
+| `HAND_KEY` | each player dealt in | public key, ownership proof |
+| `SHUFFLE` | each player in turn | re-encrypted deck, Bayer–Groth proof |
+| `SHARE` | players owing tokens | positions, tokens, DLEQ proofs |
+| `MUCK` | player at showdown | — |
+| `ACT` | player to act | fold, check, call, bet, raise or all-in, with amount |
+| `SIT_OUT`, `BACK`, `REBUY`, `LEAVE` | seated player | — |
+| `READY` | seated player | the hand number it's ready for |
+| `DEAL_NOW` | host | — |
+| `END` | host | — |
+| `SIGN_HAND` | player in the hand | hand number, hand record hash |
+
+## The relay
+
+`GET /tables/:id/ws` opens a WebSocket into the table's Durable Object:
+
+| Direction | Frame | Purpose |
+|---|---|---|
+| browser → relay | `hello { pub, since }` | identify, and receive every record after `since` |
+| browser → relay | `env { env }` | submit an envelope |
+| browser → relay | `tick` | ask for a tick record |
+| browser → relay | `get { hash }` | fetch a record by hash (fork checks) |
+| relay → browser | `welcome`, `backlog`, `rec`, `got`, `reject`, `presence` | relay key and time, catch-up, new records, answers, who's online |
+
+The relay checks only structure: valid JSON under 64 KB, the player's signature, the table and hand, and that `base` names one of the table's records. It never judges game rules (that would let it censor), and every accepted envelope becomes the next record. It accepts at most 20 envelopes a second per connection, stores each table's records until the table has been idle for 30 days, and accepts connections only from the site's origin (and localhost). `GET /stt-token` hands out single-use voice transcription tokens ([below](#voice-commands)).
+
+## Verifying a game
+
+- **In the app:** **Verify session** (table menu) and the end-of-game results re-check the whole history in this browser:
+  - every relay signature, chain link and player signature;
+  - every key, shuffle and token proof, counted per hand;
+  - every pot, recomputed from the moves;
+  - every receipt.
+
+  The **game fingerprint** is the hash of the last record, and every honest screen shows the same one. Two sections, closed to begin with, show what was checked (counted, hand by hand) and the keys and the maths: the relay's and every player's public keys, each hand's public keys (the secret keys never leave each player's device), and how cards are locked, shuffled and opened.
+- **Offline:** `verify-cli session.json` does the same checks on an exported session, with the shuffle module in Node, then recomputes the results (bought in, ended with, net) and who pays whom from the records alone. `verify-cli proof.json` checks a halt proof. `verify-cli vectors` checks this machine's shuffle build against the test vectors.
+- **Test vectors** (`test-vectors/shuffle-v1.json`): from fixed seeds (`SHA-256("fairpoker/test-vectors/v1/" + label)`), three players' keys, three shuffle passes, every reveal token for all 52 positions and the cards they open, plus 17 bad cases that must each be rejected for a stated reason. Node and each browser's crypto worker (Chrome, Firefox and Safari's engine are tested) must reproduce every byte.
+
+## Releases and deployment
+
+- **Release build:** `node scripts/release.mjs --relay wss://<relay> [--release-url URL] [--wasm] [--out DIR]` builds the site with the commit and relay baked in, and writes `manifest.json`: the SHA-256 of every file. The **release hash** is the SHA-256 of the manifest. `--wasm` first rebuilds the shuffle module from Rust and fails if it differs from the committed one. A build with uncommitted changes is marked `-dirty`.
+- **Content Security Policy** (a meta tag; GitHub Pages sends no headers):
+
+  ```
+  default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self';
+  img-src 'self' data:; connect-src 'self' <relay> wss://api.elevenlabs.io; manifest-src 'self';
+  base-uri 'none'; form-action 'none'
+  ```
+
+  Scripts, styles, workers and WebAssembly load only from the site itself. Connections go only to the site, the relay and the transcription service.
+- **Build badge:** the lobby and table menu show the commit and release hash. The page reports these about itself, so the badge is informational. The real check is below.
+- **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
+- **Hosting:** the site is served by GitHub Pages and the relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
+
+## Voice commands
+
+Turn on the 🎤 beside the bet amount, or hold **Space** on your turn (push-to-talk). Say "fold", "check", "call", "all in", or "raise"/"bet" with an amount ("raise two dollars", "raise three big blinds", "raise pot"). A recognised command waits for the confirm delay set in the menu (0–3 s, or until you say "OK"), so you can cancel it.
+
+The browser asks for the microphone only when you turn the mic on or hold Space. Speech is transcribed by ElevenLabs: the relay holds the API key as a secret and hands out single-use tokens to the site's origin, at most 6 a minute per visitor. Without a token, the browser's own speech recognition is used.
+
+Keyboard: **F** fold, **C** check/call, **R** bet/raise, **↑/↓** size, **Enter** confirm, **H** history, **S** sit out / back in, **M** mic. While waiting for your turn, **F**, **C** and **A** pre-select fold, check/call and call any.
+
+## Development
+
+```sh
+npm install
+npm run dev        # relay (wrangler, 127.0.0.1:8787) and the app at https://localhost:5199,
+                   # also on your network (self-signed certificate: accept the warning once)
+npm test           # unit and property tests: core, relay, client, shuffle (Node), verify-cli
+npm run test:rust -w @fairpoker/shuffle-wasm   # the Rust side: a full 6-player hand, all 52 cards, every byte of keys, passes and tokens tampered with and rejected
+npm run e2e        # real browsers against the local relay (`npx playwright install` once)
+npm run sim        # 100k random engine hands: chip conservation and determinism
+npm run typecheck
+```
+
+For voice in development, put `ELEVENLABS_API_KEY` in `packages/client/.env.local` (never committed). The dev server exchanges it for single-use tokens at `/api/stt-token`.
+
+The shuffle module's build (`packages/shuffle-wasm/pkg`) is committed, so Rust is needed only to rebuild it: `npm run build -w @fairpoker/shuffle-wasm` (toolchain in `rust-toolchain.toml`, plus `cargo install wasm-bindgen-cli --version 0.2.130`). The build remaps source paths, so the binary carries no machine-specific paths. `npm run vectors -w @fairpoker/shuffle-wasm` regenerates the test vectors; doing so makes builds before and after incompatible.
+
+`/crypto-check.html` on the dev server checks the test vectors in the browser's crypto worker, and `/bench.html` times the full shuffle flow on any device.

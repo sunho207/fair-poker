@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "*.ts",
+    "scripts/*.ts",
+    "test/*.ts",
+    "pkg/*.d.ts"
+  ]
+}

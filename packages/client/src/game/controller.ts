@@ -1,0 +1,46 @@
+import type { Action, HandResult, SessionFile, TableState, VerifyReport } from '@fairpoker/core';
+import type { OnlineInfo } from './netTable';
+
+/** What the table screen talks to: an online mental poker table (`NetTable`). */
+
+export type PreAction = 'check-fold' | 'check' | 'call-any' | null;
+
+export interface TableSnapshot {
+  state: TableState;
+  /** The local player's seat. */
+  hero: number;
+  /** Epoch ms when the seat to act times out, or null. */
+  deadline: number | null;
+  /** Total turn time for the current deadline (for the ring). */
+  turnMs: number;
+  /** Completed hands, newest first. */
+  history: { result: HandResult; state: TableState }[];
+  preAction: PreAction;
+  /** Shown while the deck is being shuffled. */
+  shuffling: boolean;
+  /** Connection, seating and host details. */
+  online?: OnlineInfo | null;
+  /** The table's own name. */
+  tableName?: string;
+}
+
+export interface TableController {
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): TableSnapshot;
+  act(action: Action): string | null;
+  setPreAction(p: PreAction): void;
+  sitOut(): void;
+  sitIn(): void;
+  rebuy(): void;
+  destroy(): void;
+  takeSeat?(seat: number, name: string): void;
+  exportSession?(): SessionFile;
+  verify?(): Promise<VerifyReport>;
+  start?(): void;
+  leave?(): void;
+  /** Ready check tables: ready for the next hand; the host can deal without those who aren't. */
+  ready?(): void;
+  dealNow?(): void;
+  /** Host: end the game (a hand in progress is played out first). */
+  endGame?(): void;
+}

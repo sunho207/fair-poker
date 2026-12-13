@@ -1,0 +1,20 @@
+{
+  "name": "@fairpoker/core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "sim": "SIM_HANDS=100000 vitest run test/simulation.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.5.0"
+  },
+  "devDependencies": {
+    "@fairpoker/shuffle-wasm": "*"
+  }
+}

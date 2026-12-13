@@ -1,0 +1,23 @@
+[package]
+name = "fairpoker-shuffle"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Fair Poker: the ziffle mental poker shuffle (Bayer–Groth 2012) for the browser, via wasm-bindgen"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The official crates.io release, unmodified, pinned exactly (Cargo.lock records its checksum).
+ziffle = "=0.1.0"
+ark-serialize = { version = "0.5.0", default-features = false }
+ark-std = { version = "0.5.0", default-features = false }
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

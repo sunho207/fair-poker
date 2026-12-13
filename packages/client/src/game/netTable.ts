@@ -1,0 +1,954 @@
+import {
+  type Action,
+  type Bodies,
+  type EngineEvent,
+  type Halt,
+  type MsgType,
+  type ProtocolState,
+  type RelayRecord,
+  type Resume,
+  type SessionFile,
+  type SignedEnvelope,
+  type Signer,
+  type Step,
+  type TableConfig,
+  type TableState,
+  type VerifyReport,
+  type Wait,
+  TimeGuard,
+  PROTOCOL_VERSION,
+  TableSession,
+  type Card,
+  b64url,
+  evaluate,
+  handContext,
+  holePositions,
+  legalActions,
+  eligibleSeats,
+  handInProgress,
+  notReady,
+  seatOf,
+  signEnvelope,
+  ledgerNet,
+  settle,
+  verifySession,
+} from '@fairpoker/core';
+import { riverBeforeResult } from './runout';
+import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuffleMs } from './pacing';
+import { seatSigner } from './seatKey';
+import { cryptoWorker } from '../crypto/shuffle';
+import { loadHandKey, saveHandKey } from './handKeys';
+import { StoredVerdicts } from './verdictCache';
+import type { PreAction, TableController, TableSnapshot } from './controller';
+
+/**
+ * An online table: every player's browser connects to the relay, sends its own
+ * moves, and replays every record through the shared protocol, so all browsers
+ * agree on the game without any one of them being in charge.
+ *
+ * Every message is signed with this browser's seat key, and every record the relay sends back is
+ * checked (relay signature, chain link, time, seat signatures) before the game sees it. If the relay
+ * cheats, the table halts with a downloadable proof.
+ *
+ * Records are applied to the real state at once; what the screen shows trails
+ * it by a short animation queue (dealing, board cards, showdowns).
+ */
+
+export interface OnlineInfo {
+  tableId: string;
+  link: string;
+  status: 'connecting' | 'live' | 'reconnecting';
+  isHost: boolean;
+  started: boolean;
+  /** Whether this browser holds a seat. */
+  seated: boolean;
+  /** Seats whose player isn't connected right now. */
+  offline: number[];
+  /** Seats free to take. */
+  freeSeats: number[];
+  /** Whether the host could start now (two or more seated). */
+  canStart: boolean;
+  readyCheck: boolean;
+  /** Between hands with a ready check: seats not yet ready (empty once everyone is). Null otherwise. */
+  waitingForReady: number[] | null;
+  /** Seats that pressed Ready for the next hand. */
+  readyCount: number;
+  /** The table doesn't exist (wrong link). */
+  missing: boolean;
+  /** The relay misbehaved and the table stopped: why, and the proof to download. */
+  halt: { reason: string; proof: string } | null;
+  /** Hand number → how many of its players signed its record. */
+  receipts: Record<number, { signed: number; players: number }>;
+  /** The host ended the game: this is the last hand (or there are no more). */
+  ending: boolean;
+  /** The game is over: no hand in progress and none to come. */
+  ended: boolean;
+  /** Everyone who played: what they bought in, took away and have now, and their net. */
+  ledger: { pub: string; name: string; bought: number; cashed: number; stack: number; net: number; me: boolean }[];
+  /** To settle up: the fewest payments, by name. */
+  settlement: { from: string; to: string; amount: number; fromMe: boolean; toMe: boolean }[];
+}
+
+export interface CreateTable {
+  name: string;
+  config: TableConfig;
+  heroName: string;
+  /** Pause between hands; tests shorten it. */
+  nextHandMs?: number;
+  /** Start from another session's last hand record. */
+  resume?: Resume;
+  /** After the first hand, deal only once everyone is ready. */
+  readyCheck?: boolean;
+}
+
+export interface NetOptions {
+  tableId: string;
+  /** Present when this browser is creating the table. */
+  create?: CreateTable;
+}
+
+/** How long the relay gets to produce a record an envelope builds on before we call it a fork. */
+const FORK_CHECK_MS = 10_000;
+
+/** Wait this long after a deadline (relay time) before asking the relay for a tick. */
+const TICK_GRACE_MS = 1000;
+const TICK_RETRY_MS = 1500;
+
+const DELAYS: Partial<Record<EngineEvent['type'], number>> = {
+  DEAL_HOLE: 250,
+  REVEAL: 850,
+  SHOW: 900,
+  MUCK: 900,
+};
+
+
+export function relayUrl(): string {
+  const configured = import.meta.env.VITE_RELAY_URL as string | undefined;
+  if (configured) return configured.replace(/\/$/, '');
+  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/relay`;
+}
+
+export function newTableId(): string {
+  return base64url(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export function base64url(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Messages this browser signed for decisions (an action, a deck, a receipt), kept across reloads. Signing
+ * two different answers to one decision is a fault, so after a reload we resend the same message
+ * instead of signing a new one.
+ */
+class SentLog {
+  private readonly key: string;
+  private entries: Record<string, SignedEnvelope>;
+  constructor(tableId: string) {
+    this.key = `fairpoker.sent.${tableId}`;
+    try {
+      this.entries = JSON.parse(localStorage.getItem(this.key) ?? '{}');
+    } catch {
+      this.entries = {};
+    }
+  }
+  get(decision: string): SignedEnvelope | undefined {
+    return this.entries[decision];
+  }
+  has(decision: string): boolean {
+    return this.get(decision) !== undefined;
+  }
+
+  put(decision: string, env: SignedEnvelope): void {
+    this.entries[decision] = env;
+    const keys = Object.keys(this.entries);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete this.entries[k];
+    try {
+      localStorage.setItem(this.key, JSON.stringify(this.entries));
+    } catch {
+      // Storage full or unavailable: kept for this page only.
+    }
+  }
+}
+
+/** The decision a message answers, for types where a seat answers once. */
+function decisionOf(type: MsgType, base: string, body: unknown): string | null {
+  if (type === 'ACT' || type === 'SHUFFLE') return `${type}|${base}`;
+  if (type === 'SIGN_HAND') return `${type}|${(body as Bodies['SIGN_HAND']).hand}`;
+  if (type === 'HAND_KEY') return null; // the stored hand key itself makes a resend identical
+  if (type === 'SHARE' || type === 'MUCK') return `SHARE|${base}`;
+  return null;
+}
+
+export function tableLink(tableId: string): string {
+  return `${shareOrigin()}${location.pathname}#/t/${tableId}`;
+}
+
+/**
+ * The origin friends can open. A localhost link means nothing on another device, so on the dev
+ * server it is swapped for this machine's network address.
+ */
+function shareOrigin(): string {
+  const lan = import.meta.env.VITE_LAN_HOST as string | undefined;
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  return local && lan ? `${location.protocol}//${lan}${location.port ? `:${location.port}` : ''}` : location.origin;
+}
+
+/** Hide other players' hole cards unless they were shown: the screen only gets what you may see. */
+function redact(state: TableState, hero: number): TableState {
+  const hand = state.hand;
+  if (!hand) return state;
+  return {
+    ...state,
+    hand: {
+      ...hand,
+      players: hand.players.map((p) => (p && p.seat !== hero && p.hole ? { ...p, hole: null } : p)),
+    },
+  };
+}
+
+/**
+ * This device's clock for the relay clock check: wall time, but never slower than the monotonic
+ * clock (so setting the system clock back can't make the relay look fast), and still counting
+ * through sleep (when the monotonic clock may pause).
+ */
+const wall0 = Date.now();
+const mono0 = performance.now();
+function localClock(): number {
+  return wall0 + Math.max(Date.now() - wall0, performance.now() - mono0);
+}
+
+/** The wait each message answers. */
+const DUTIES: Partial<Record<MsgType, Wait['kind']>> = {
+  ACT: 'turn',
+  HAND_KEY: 'keys',
+  SHUFFLE: 'pass',
+  SHARE: 'shares',
+  MUCK: 'show',
+};
+
+/** Is this wait waiting on `seat`? */
+function owes(w: Wait, seat: number | null): boolean {
+  if (seat === null) return false;
+  switch (w.kind) {
+    case 'turn':
+    case 'pass':
+    case 'show':
+      return w.seat === seat;
+    case 'keys':
+      return w.seats.includes(seat);
+    case 'shares':
+      return (w.owed[seat]?.length ?? 0) > 0;
+    default:
+      return false;
+  }
+}
+
+export class NetTable implements TableController {
+  readonly tableId: string;
+  private session: TableSession;
+  private verdicts: StoredVerdicts;
+  private signer: Signer | null = null;
+  private sent: SentLog;
+  /** Incoming frames are handled one at a time (checking a record is async). */
+  private inbox: Promise<void> = Promise.resolve();
+  /** A `get` in flight for a fork check. */
+  private pendingGet: { hash: string; resolve: (rec: RelayRecord | null) => void } | null = null;
+  private relayPub: string | null = null;
+  private halt: Halt | null = null;
+  private snapshot: TableSnapshot;
+  private listeners = new Set<() => void>();
+  private ws: WebSocket | null = null;
+  private pub: string | null = null;
+  private online = new Set<string>();
+  /** Relay clock minus local clock. */
+  private offset = 0;
+  /** Holds the relay to real time: its clock can't run ahead, and it can't hold back a move sent in time. */
+  private timeGuard = new TimeGuard();
+  /** When this connection said hello (the relay's welcome answers it). */
+  private helloAt = 0;
+  private status: OnlineInfo['status'] = 'connecting';
+  private missing = false;
+  private create: CreateTable | undefined;
+  private destroyed = false;
+  private retry = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private loop: ReturnType<typeof setInterval>;
+  /** Steps waiting to be shown, and when the next one is due. */
+  /** Steps waiting to be shown; a null event is a held-back result (see `riverBeforeResult`). */
+  private queue: { event: EngineEvent | null; state: TableState }[] = [];
+
+  /** Queue engine steps for display, splitting a runout's river from its result. */
+  private enqueue(steps: Step[]): void {
+    for (const step of steps) {
+      const prev = this.queue.at(-1)?.state ?? this.snapshot.state;
+      const suspense = step.event.type === 'REVEAL' ? riverBeforeResult(prev, step.state) : null;
+      if (suspense) this.queue.push({ event: step.event, state: suspense }, { event: null, state: step.state });
+      else this.queue.push(step);
+    }
+  }
+  private queueTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastTickAsk = 0;
+  /** Mental: duties already done (by wait key), one in progress, and this seat's own hole cards. */
+  private dutiesDone = new Set<string>();
+  private dutyBusy = false;
+  private myHole: { hand: number; cards: Card[] } | null = null;
+  /** When the shuffle on the felt started (mental: it lasts while keys and passes go round). */
+  private shuffleShownAt = 0;
+  private sentFor: string | null = null;
+  private preTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Development only: turn timeouts seen, by seat (for tests). */
+  private timeouts: number[] = [];
+  /** Receipts sent this page (the relay echo makes them count). */
+  private receiptSent = new Set<number>();
+  /** The host's name, to take seat 0 once CREATE is in. */
+  private pendingJoin: string | null = null;
+
+  constructor(opts: NetOptions) {
+    this.tableId = opts.tableId;
+    this.create = opts.create;
+    // Mental poker tables check every proof in the crypto worker (clear tables never call it).
+    this.verdicts = new StoredVerdicts(opts.tableId);
+    this.session = new TableSession(opts.tableId, cryptoWorker(), this.verdicts);
+    this.sent = new SentLog(opts.tableId);
+    this.snapshot = {
+      state: this.ps.table,
+      hero: -1,
+      deadline: null,
+      turnMs: 30_000,
+      history: [],
+      preAction: null,
+      shuffling: false,
+      online: this.info(),
+    };
+    // Load the seat key, then connect (on a later tick: a table created and dropped at once, as in
+    // React's dev double mount, never dials).
+    void seatSigner().then((signer) => {
+      this.signer = signer;
+      this.pub = signer.pub;
+      setTimeout(() => this.connect(), 0);
+    });
+    if (import.meta.env.DEV) (window as unknown as { __fairpoker?: NetTable }).__fairpoker = this;
+    this.loop = setInterval(() => this.housekeeping(), 250);
+    window.addEventListener('beforeunload', this.onUnload);
+  }
+
+  /**
+   * Mental poker: while this seat is in a hand it still owes shares for (folded or not), leaving
+   * forfeits the hand, so the browser asks first (spec: "Leaving now forfeits this hand").
+   */
+  private onUnload = (e: BeforeUnloadEvent): void => {
+    const seat = this.mySeat();
+    const hand = this.ps.table.hand;
+    if (seat === null || !hand || !handInProgress(this.ps.table) || !hand.players[seat]) return;
+    e.preventDefault();
+    e.returnValue = 'Leaving now forfeits this hand.';
+  };
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): TableSnapshot => this.snapshot;
+
+  private get ps(): ProtocolState {
+    return this.session.ps;
+  }
+
+  /** Everything needed to check this session offline (download it as JSON). */
+  exportSession(): SessionFile {
+    return this.session.export();
+  }
+
+  /** Re-check the whole session from scratch, as verify-cli would. */
+  verify(): Promise<VerifyReport> {
+    return verifySession(this.session.export(), cryptoWorker());
+  }
+
+  // ---- player actions -------------------------------------------------------
+
+  act(action: Action): string | null {
+    const seat = this.mySeat();
+    const w = this.ps.wait;
+    if (seat === null || w?.kind !== 'turn' || w.seat !== seat || this.queue.length) return 'Not your turn';
+    if (this.sentFor === w.key) return null;
+    const legal = legalActions(this.ps.table, seat);
+    if (!legal) return 'Not your turn';
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return 'Reconnecting…';
+    this.sentFor = w.key;
+    void this.send('ACT', { action }, w.anchorHash);
+    return null;
+  }
+
+  setPreAction(preAction: PreAction): void {
+    this.update({ preAction });
+    this.maybePreAct();
+  }
+
+  sitOut(): void {
+    void this.send('SIT_OUT', {});
+  }
+
+  sitIn(): void {
+    void this.send('BACK', {});
+  }
+
+  /** Ready check: ready for the next hand. */
+  ready(): void {
+    void this.send('READY', { hand: this.ps.table.handNumber + 1 });
+  }
+
+  /** Ready check, host: deal now, sitting out whoever isn't ready. */
+  dealNow(): void {
+    void this.send('DEAL_NOW', {});
+  }
+
+  rebuy(): void {
+    void this.send('REBUY', {});
+  }
+
+  takeSeat(seat: number, name: string): void {
+    if (this.mySeat() !== null) return;
+    void this.send('JOIN', { name: name.trim().slice(0, 24), seat });
+  }
+
+  start(): void {
+    void this.send('START', {});
+  }
+
+  /** Host: end the game. The hand in progress (if any) is played out; no more are dealt. */
+  endGame(): void {
+    void this.send('END', {});
+  }
+
+  leave(): void {
+    if (this.mySeat() !== null) void this.send('LEAVE', {});
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    window.removeEventListener('beforeunload', this.onUnload);
+    clearInterval(this.loop);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.queueTimer) clearTimeout(this.queueTimer);
+    if (this.preTimer) clearTimeout(this.preTimer);
+    this.ws?.close(1000, 'left');
+    this.pendingGet?.resolve(null);
+    this.listeners.clear();
+  }
+
+  /** Development only: a summary of the true state, for end-to-end tests to compare browsers. */
+  debug() {
+    const t = this.ps.table;
+    return {
+      seq: this.ps.lastSeq,
+      hand: t.handNumber,
+      phase: t.hand?.phase ?? null,
+      stacks: t.seats.map((p) => (p ? p.stack : null)),
+      chips: t.seats.reduce((sum, p) => sum + (p?.stack ?? 0), 0) + (t.hand && t.hand.phase !== 'COMPLETE' ? t.hand.players.reduce((s, p) => s + (p?.committed ?? 0), 0) : 0),
+      seat: this.mySeat(),
+      toAct: t.hand?.toAct ?? null,
+      queue: this.queue.length,
+      status: this.status,
+      timeouts: this.timeouts.slice(),
+    };
+  }
+
+  // ---- connection -----------------------------------------------------------
+
+  private connect(): void {
+    if (this.destroyed || this.halt) return;
+    const ws = new WebSocket(`${relayUrl()}/tables/${this.tableId}/ws`);
+    this.ws = ws;
+    ws.onopen = () => {
+      this.retry = 0;
+      this.helloAt = localClock();
+      ws.send(JSON.stringify({ t: 'hello', pub: this.pub, since: this.session.chain.length }));
+    };
+    ws.onmessage = (e) => {
+      const f = JSON.parse(String(e.data)) as { t: string; [k: string]: unknown };
+      // When it arrived, before waiting its turn behind other frames (for the relay clock check).
+      f.arrived = localClock();
+      // The answer to a fork check can't wait behind the record that is waiting for it.
+      if (f.t === 'got') {
+        const pending = this.pendingGet;
+        if (pending && pending.hash === f.hash) pending.resolve((f.rec as RelayRecord | null) ?? null);
+        return;
+      }
+      this.inbox = this.inbox.then(() => this.onFrame(f)).catch((err) => console.error('[table]', err));
+    };
+    ws.onclose = () => {
+      if (this.ws !== ws || this.destroyed) return;
+      this.ws = null;
+      this.status = 'reconnecting';
+      this.refresh();
+      const ms = Math.min(5000, 500 * 2 ** this.retry++);
+      this.reconnectTimer = setTimeout(() => this.connect(), ms);
+    };
+  }
+
+  private async onFrame(f: { t: string; [k: string]: unknown }): Promise<void> {
+    if (this.halt) return;
+    switch (f.t) {
+      case 'welcome':
+        this.relayPub = f.relayPub as string;
+        this.offset = (f.now as number) - Date.now();
+        this.timeGuard.reset();
+        this.timeGuard.relayTime(f.now as number, this.helloAt);
+        return;
+      case 'backlog': {
+        const recs = f.recs as RelayRecord[];
+        // Catching up: jump straight to the present, no animation.
+        for (const r of recs) if (!(await this.ingest(r, false))) return;
+        this.flushQueue();
+        this.status = 'live';
+        if (this.ps.host === null && recs.length === 0 && this.ps.lastSeq < 0) {
+          if (this.create && this.relayPub) {
+            const { name, config, heroName, nextHandMs, resume, readyCheck } = this.create;
+            await this.send(
+              'CREATE',
+              {
+                name,
+                config,
+                relayPub: this.relayPub,
+                ...(nextHandMs ? { nextHandMs } : {}),
+                ...(resume ? { resume } : {}),
+                ...(readyCheck ? { readyCheck: true } : {}),
+                cards: 'mental',
+              },
+              '',
+            );
+            this.pendingJoin = heroName;
+          } else {
+            this.missing = true;
+          }
+        }
+        this.create = undefined;
+        this.refresh();
+        return;
+      }
+      case 'rec':
+        this.missing = false;
+        await this.ingest(f.rec as RelayRecord, true, f.arrived as number);
+        // The host takes the first seat once the table exists.
+        if (this.pendingJoin && this.ps.host === this.pub && this.mySeat() === null) {
+          const name = this.pendingJoin;
+          this.pendingJoin = null;
+          await this.send('JOIN', { name, seat: 0 });
+        }
+        return;
+      case 'presence':
+        this.online = new Set(f.online as string[]);
+        this.refresh();
+        return;
+      case 'reject':
+        console.warn('[relay] rejected:', f.reason);
+        // Whatever it was won't come back as a record: don't wait for it.
+        this.timeGuard.forgetSent();
+        return;
+    }
+  }
+
+  /** Sign and send. A decision answered before (e.g. before a reload) gets the same signed message again. */
+  private async send<T extends MsgType>(type: T, body: Bodies[T], base?: string, hand?: number): Promise<boolean> {
+    const signer = this.signer;
+    if (!signer || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.halt) return false;
+    const w = this.ps.wait;
+    const b = base ?? this.session.chain.lastHash;
+    const decision = decisionOf(type, b, body);
+    let env = decision ? this.sent.get(decision) : undefined;
+    if (!env) {
+      env = await signEnvelope(signer, {
+        v: PROTOCOL_VERSION,
+        table: this.tableId,
+        hand: hand ?? this.ps.table.handNumber,
+        base: b,
+        type,
+        body,
+      });
+      if (decision) this.sent.put(decision, env);
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ t: 'env', env }));
+    // Its round trip bounds the relay's clock; an answer to a wait this seat owes must be stamped
+    // before the relay closes the wait.
+    const owed = w && DUTIES[type] === w.kind && owes(w, this.mySeat());
+    this.timeGuard.sent(env.sig, localClock(), owed ? w.deadline : null);
+    return true;
+  }
+
+  // ---- records --------------------------------------------------------------
+
+  /** Check a record and apply it. False if processing should stop (gap or halt). */
+  private async ingest(rec: RelayRecord, animate: boolean, arrived?: number): Promise<boolean> {
+    let r = await this.session.ingest(rec);
+    // Seen live: hold the relay's timestamp to this device's clock. A violation halts the table,
+    // which voids the hand (and so whatever the early timeout did).
+    if (r.kind === 'applied' && arrived !== undefined) {
+      const mine = rec.env && rec.env.pub === this.pub ? rec.env.sig : undefined;
+      const bad = this.timeGuard.record(rec.ts, arrived, mine);
+      if (bad) r = this.session.haltOnTime(bad.reason, rec);
+    }
+    if (r.kind === 'dup') return true;
+    if (r.kind === 'gap') {
+      // Records went missing on the way: reconnect, asking for everything after what we have.
+      this.ws?.close();
+      return false;
+    }
+    if (r.kind === 'missingBase') {
+      // Someone built on a record we never saw. Ask the relay for it; a conflicting record, or none, is a fork.
+      r = await this.session.resolve(r.record, await this.fetch(r.base));
+    }
+    if (r.kind === 'halted') {
+      this.halt = r.halt;
+      this.ws?.close(1000, 'halted');
+      this.enqueue(r.result.steps);
+      this.pump();
+      this.refresh();
+      return false;
+    }
+    if (r.kind !== 'applied') return false;
+    const lastHand = this.ps.handRecords.at(-1)?.record.hand;
+    if (lastHand !== undefined) this.verdicts.finished(lastHand);
+    // Records are lower bounds on relay time when they arrive: keep the best estimate.
+    this.offset = Math.max(this.offset, rec.ts - Date.now());
+    for (const st of r.steps) if (st.event.type === 'TIMEOUT') this.timeouts.push(st.event.seat);
+    if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub) console.warn('[table] your message was ignored:', r.reason);
+    if (animate) {
+      this.enqueue(r.steps);
+      this.pump();
+    }
+    this.refresh();
+    return true;
+  }
+
+  /** Ask the relay for a record by hash; null if it has none or doesn't answer in time. */
+  private fetch(hash: string): Promise<RelayRecord | null> {
+    return new Promise((resolve) => {
+      const done = (rec: RelayRecord | null) => {
+        clearTimeout(timer);
+        if (this.pendingGet?.hash === hash) this.pendingGet = null;
+        resolve(rec);
+      };
+      const timer = setTimeout(() => done(null), FORK_CHECK_MS);
+      this.pendingGet = { hash, resolve: done };
+      this.ws?.send(JSON.stringify({ t: 'get', hash }));
+    });
+  }
+
+  private holdUntil = 0;
+
+  /** Show queued steps one at a time, waiting before the ones that animate. */
+  private pump(): void {
+    if (this.queueTimer || !this.queue.length) return;
+    const next = this.queue[0]!;
+    // Far behind (e.g. a tab in the background): hurry.
+    const behind = this.queue.length > 8;
+    // The shuffle on the felt plays one full cycle before the deal; it has its own speed-scaled length.
+    const type = next.event?.type;
+    // The shuffle on the felt plays at least one full cycle (it has been playing while the keys and
+    // passes went round).
+    const shuffleLeft = Math.max(0, this.shuffleShownAt + shuffleMs() - Date.now());
+    let ms = behind ? 0 : type === 'DECK_READY' ? shuffleLeft : type ? (DELAYS[type] ?? 0) * speedFactor() : 0;
+    // The deal (or a burn and the street) shown last is still playing on the felt.
+    if (!behind) ms = Math.max(ms, this.holdUntil - Date.now());
+    // An all-in runout: a beat of suspense before each street.
+    if (!behind && type === 'REVEAL' && next.state.hand?.runout) ms = Math.max(0, this.holdUntil - Date.now()) + runoutPauseMs();
+    if (type === 'DECK_READY' && !behind) this.update({ shuffling: true });
+    const show = () => {
+      this.queueTimer = null;
+      const step = this.queue.shift();
+      if (step) {
+        this.display(step.state, step.event);
+        const players = step.state.hand?.players.filter(Boolean).length ?? 0;
+        if (step.event?.type === 'DEAL_HOLE') this.holdUntil = Date.now() + holeDealMs(players);
+        if (step.event?.type === 'REVEAL')
+          this.holdUntil =
+            Date.now() + (step.state.hand?.runout ? runoutStreetMs(step.event.cards.length) : streetMs(step.event.cards.length));
+      }
+      this.pump();
+    };
+    if (ms <= 0) show();
+    else this.queueTimer = setTimeout(show, ms);
+  }
+
+  private flushQueue(): void {
+    if (this.queueTimer) clearTimeout(this.queueTimer);
+    this.queueTimer = null;
+    this.queue = [];
+    this.display(this.ps.table, null);
+  }
+
+  /** Put a state on screen. */
+  private display(state: TableState, event: EngineEvent | null): void {
+    const before = this.snapshot.state;
+    const patch: Partial<TableSnapshot> = { state };
+    // The shuffle shows from when the deck is due until it has been shuffled on screen.
+    if (!event || event.type === 'DECK_READY') patch.shuffling = false;
+    const finished = state.hand?.phase === 'COMPLETE' && before.hand?.phase !== 'COMPLETE';
+    if (finished && state.hand?.result && event) {
+      patch.history = [{ result: state.hand.result, state }, ...this.snapshot.history].slice(0, 50);
+    }
+    const hero = this.mySeat() ?? -1;
+    const heroMoved = event && (event.type === 'ACT' || event.type === 'TIMEOUT') && event.seat === hero;
+    if (heroMoved || state.hand?.street !== before.hand?.street || state.hand?.number !== before.hand?.number) {
+      patch.preAction = null;
+    }
+    this.snapshot = { ...this.snapshot, ...patch };
+    this.refresh();
+  }
+
+  // ---- derived snapshot -----------------------------------------------------
+
+  private mySeat(): number | null {
+    return this.pub ? seatOf(this.ps, this.pub) : null;
+  }
+
+  private relayNow(): number {
+    return Date.now() + this.offset;
+  }
+
+  private info(): OnlineInfo {
+    const ps = this.ps;
+    const seated = this.mySeat() !== null;
+    const offline: number[] = [];
+    ps.pubs.forEach((p, seat) => {
+      if (p && !this.online.has(p)) offline.push(seat);
+    });
+    const freeSeats = ps.pubs.map((p, i) => (p === null && !ps.table.seats[i] ? i : -1)).filter((i) => i >= 0);
+    return {
+      tableId: this.tableId,
+      link: tableLink(this.tableId),
+      status: this.status,
+      isHost: !!this.pub && ps.host === this.pub,
+      started: ps.started,
+      seated,
+      offline,
+      freeSeats,
+      canStart: ps.pubs.filter(Boolean).length >= 2,
+      readyCheck: ps.readyCheck,
+      // Between hands at a ready check table: who the next deal is waiting for.
+      waitingForReady:
+        ps.readyCheck && ps.started && ps.table.hand !== null && !handInProgress(ps.table) && !ps.halted
+          ? notReady(ps)
+          : null,
+      readyCount: ps.ready.filter((p) => seatOf(ps, p) !== null).length,
+      missing: this.missing,
+      halt: this.halt
+        ? { reason: this.halt.reason, proof: JSON.stringify({ format: 'fairpoker-halt', table: this.tableId, ...this.halt }, null, 2) }
+        : null,
+      receipts: Object.fromEntries(
+        ps.handRecords.map(({ record }) => [
+          record.hand,
+          { signed: new Set(ps.receipts[record.hand] ?? []).size, players: record.stacks.length },
+        ]),
+      ),
+      ending: ps.ending,
+      ended: ps.ending && !handInProgress(ps.table),
+      ledger: Object.entries(ps.ledger)
+        .map(([pub, e]) => ({ pub, ...e, net: ledgerNet(e), me: pub === this.pub }))
+        .sort((a, b) => b.net - a.net),
+      settlement: settle(ps.ledger).map((t) => ({
+        from: ps.ledger[t.from]!.name,
+        to: ps.ledger[t.to]!.name,
+        amount: t.amount,
+        fromMe: t.from === this.pub,
+        toMe: t.to === this.pub,
+      })),
+    };
+  }
+
+  /** Mental: put this seat's privately opened hole cards into its own view. */
+  private withMine(state: TableState, hero: number): TableState {
+    const hand = state.hand;
+    const mine = this.myHole;
+    const hs = hand?.players[hero];
+    if (!hand || !mine || mine.hand !== hand.number || !hs || hs.hole) return state;
+    return { ...state, hand: { ...hand, players: hand.players.map((p) => (p && p.seat === hero ? { ...p, hole: mine.cards } : p)) } };
+  }
+
+  /** Rebuild the parts of the snapshot that come from the live state. */
+  private refresh(): void {
+    const hero = this.mySeat() ?? -1;
+    const shown = this.snapshot.state;
+    const w = this.ps.wait;
+    const caughtUp = this.queue.length === 0;
+    const turn = caughtUp && w?.kind === 'turn' ? w : null;
+    this.snapshot = {
+      ...this.snapshot,
+      state: this.withMine(redact(caughtUp ? this.ps.table : shown, hero), hero),
+      hero,
+      deadline: turn ? turn.deadline - this.offset : null,
+      turnMs: this.ps.table.config.turnTimerMs,
+      history: this.snapshot.history.map((h) => ({ ...h, state: this.withMine(redact(h.state, hero), hero) })),
+      tableName: this.ps.name,
+      online: this.info(),
+    };
+    for (const l of this.listeners) l();
+    this.maybePreAct();
+  }
+
+  private update(patch: Partial<TableSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  // ---- clocks ---------------------------------------------------------------
+
+  private housekeeping(): void {
+    if (this.halt) return;
+    this.signReceipts();
+    const w = this.ps.wait;
+    // Waiting on the deck after the pause between hands: the dealer is shuffling.
+    const waitingDeck =
+      this.status === 'live' &&
+      !this.queue.length &&
+      ((w?.kind === 'start' && this.relayNow() >= w.readyAt) || w?.kind === 'keys' || w?.kind === 'pass');
+    const deckQueued = this.queue.some((s) => s.event?.type === 'DECK_READY');
+    if (waitingDeck && !this.snapshot.shuffling) {
+      this.shuffleShownAt = Date.now();
+      this.update({ shuffling: true });
+    }
+    else if (!waitingDeck && !deckQueued && this.snapshot.shuffling) this.update({ shuffling: false });
+    if (!w || this.status !== 'live') return;
+    const now = this.relayNow();
+    void this.mentalDuties();
+    // Someone's deadline passed: ask the relay for a tick so the timeout takes effect.
+    if (now >= w.deadline + TICK_GRACE_MS && Date.now() - this.lastTickAsk >= TICK_RETRY_MS) {
+      this.lastTickAsk = Date.now();
+      this.ws?.send(JSON.stringify({ t: 'tick' }));
+    }
+  }
+
+  /** Sign each finished hand's record we were part of (a receipt; it never changes the result). */
+  private signReceipts(): void {
+    if (this.status !== 'live' || !this.pub) return;
+    for (const { hash, record } of this.ps.handRecords.slice(-3)) {
+      if (this.receiptSent.has(record.hand) || (this.ps.receipts[record.hand] ?? []).includes(this.pub)) continue;
+      if (!record.stacks.some((s) => s.pub === this.pub)) continue;
+      this.receiptSent.add(record.hand);
+      void this.send('SIGN_HAND', { hand: record.hand, hash });
+    }
+  }
+
+  /**
+   * Mental poker: what this browser owes the table right now, done once per decision. The hand
+   * key at deal time; a shuffle pass on its turn; reveal tokens for the positions it owes (after
+   * folding too); its own hole cards, opened privately; and at showdown, its shares or a muck.
+   */
+  private async mentalDuties(): Promise<void> {
+    if (this.dutyBusy || this.status !== 'live') return;
+    const seat = this.mySeat();
+    const w = this.ps.wait;
+    const mh = this.ps.mh;
+    if (seat === null) return;
+    this.dutyBusy = true;
+    try {
+      const cw = cryptoWorker();
+      const runner = this.session.crypto!;
+      // Our own hole cards, once everyone else's shares for them are in.
+      const hand = this.ps.table.hand;
+      if (mh && hand && hand.number === mh.hand && hand.phase !== 'SHUFFLE' && hand.phase !== 'DEAL_HOLE' && hand.players[seat] && this.myHole?.hand !== mh.hand) {
+        const key = loadHandKey(this.tableId, mh.hand);
+        const player = mh.keys.findIndex((k) => k.seat === seat);
+        if (key && player >= 0) {
+          const h = await runner.handle(mh.hand);
+          const cards: Card[] = [];
+          for (const position of holePositions(mh.order, seat)) {
+            const t = await cw.revealToken(h, position, key.secret, player);
+            cards.push((await cw.unmaskWith(h, position, player, t.token, t.proof)) as Card);
+          }
+          this.myHole = { hand: mh.hand, cards };
+          this.refresh();
+        }
+      }
+      if (!w) return;
+      const duty = `${w.key}|${w.anchorHash}`;
+      if (this.dutiesDone.has(duty)) return;
+      const now = this.relayNow();
+      if ((w.kind === 'start' && now >= w.readyAt && eligibleSeats(this.ps.table).includes(seat)) || (w.kind === 'keys' && w.seats.includes(seat))) {
+        const handNo = w.hand;
+        let key = loadHandKey(this.tableId, handNo);
+        if (!key) {
+          const k = await cw.keygen(handContext(this.tableId, handNo));
+          key = { secret: k.secret, public: k.public, proof: k.proof };
+          saveHandKey(this.tableId, handNo, key);
+        }
+        this.dutiesDone.add(duty);
+        void this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo);
+      } else if (w.kind === 'pass' && w.seat === seat && mh) {
+        this.dutiesDone.add(duty);
+        // The SentLog resends a pass made before a reload; only make one if there is none.
+        if (!this.sent.has(`SHUFFLE|${w.anchorHash}`)) {
+          const h = await runner.sealed(mh.hand);
+          const pass = await cw.shuffle(h);
+          await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
+        } else await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
+      } else if ((w.kind === 'shares' && w.owed[seat]) || (w.kind === 'show' && w.seat === seat)) {
+        if (!mh) return;
+        const positions = w.kind === 'shares' ? w.owed[seat]! : w.positions;
+        this.dutiesDone.add(duty);
+        if (this.sent.has(`SHARE|${w.anchorHash}`)) {
+          await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand); // resends what was signed
+          return;
+        }
+        if (w.kind === 'show' && !this.wouldShow(seat)) {
+          await this.send('MUCK', {}, w.anchorHash, mh.hand);
+          return;
+        }
+        const key = loadHandKey(this.tableId, mh.hand);
+        const player = mh.keys.findIndex((k) => k.seat === seat);
+        if (!key || player < 0) return; // our key is gone (storage cleared): the deadline will fault us
+        const h = await runner.handle(mh.hand);
+        const tokens = [];
+        for (const position of positions) {
+          const t = await cw.revealToken(h, position, key.secret, player);
+          tokens.push({ position, token: b64url(t.token), proof: b64url(t.proof) });
+        }
+        await this.send('SHARE', { tokens }, w.anchorHash, mh.hand);
+      }
+    } catch (e) {
+      console.warn('[table] crypto duty failed:', e);
+    } finally {
+      this.dutyBusy = false;
+    }
+  }
+
+  /** At showdown: show unless someone has already shown a better hand (in an all-in runout, always). */
+  private wouldShow(seat: number): boolean {
+    const hand = this.ps.table.hand!;
+    const mine = this.myHole?.hand === hand.number ? this.myHole.cards : null;
+    if (hand.runout || !mine) return true;
+    const score = evaluate([...mine, ...hand.board]);
+    return !hand.players.some((p) => p && p.seat !== seat && p.shown && evaluate([...p.shown, ...hand.board]) > score);
+  }
+
+  private maybePreAct(): void {
+    const pre = this.snapshot.preAction;
+    const seat = this.mySeat();
+    const w = this.ps.wait;
+    if (!pre || seat === null || w?.kind !== 'turn' || w.seat !== seat || this.queue.length || this.preTimer) return;
+    const legal = legalActions(this.ps.table, seat);
+    if (!legal) return;
+    const action: Action | null =
+      pre === 'check-fold'
+        ? legal.canCheck
+          ? { kind: 'check' }
+          : { kind: 'fold' }
+        : pre === 'check'
+          ? legal.canCheck
+            ? { kind: 'check' }
+            : null
+          : legal.canCheck
+            ? { kind: 'check' }
+            : { kind: 'call' };
+    if (!action) return;
+    this.preTimer = setTimeout(() => {
+      this.preTimer = null;
+      this.act(action);
+    }, 250);
+  }
+}

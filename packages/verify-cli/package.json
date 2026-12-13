@@ -1,0 +1,22 @@
+{
+  "name": "@fairpoker/verify-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Check an exported Fair Poker session, or a relay halt proof, offline",
+  "bin": {
+    "verify-cli": "./bin/verify-cli.mjs"
+  },
+  "scripts": {
+    "verify": "tsx src/cli.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fairpoker/core": "*",
+    "@fairpoker/shuffle-wasm": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
+  }
+}
