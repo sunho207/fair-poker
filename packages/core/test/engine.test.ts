@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOrThrow, apply, legalActions, potTotal } from '../src/index.js';
+import { applyOrThrow, apply, couldWinAPot, legalActions, parseCards, potTotal } from '../src/index.js';
 import { allin, bet, call, check, deal, fold, raise, reveal, run, showE, stacks, table, totalChips } from './helpers.js';
 
 describe('blinds and action order', () => {
@@ -247,6 +247,26 @@ describe('showdown edge cases', () => {
     expect(s.hand!.phase).toBe('COMPLETE');
     // Main pot 300 to seat 0; side pot 600 to seat 2 (seat 1 conceded it); seats 1 and 2 put in 400 each.
     expect(stacks(s)).toEqual([300, 600, 1200]);
+  });
+
+  it('a better hand shown by the short all-in does not make the side-pot winner concede', () => {
+    // Seat 1 is all-in short (main pot only); seats 2 and 0 keep betting into a side pot.
+    let s = deal(table([1000, 100, 1000]), ['QsQd', 'AsAd', 'KsKd']);
+    s = run(s, call(0), allin(1), call(2), call(0)); // 100 each
+    s = run(s, reveal('2c 7d 9h'), bet(2, 200), call(0), reveal('Jc'), check(2), check(0), reveal('3s'), check(2), check(0));
+    // Showdown starts left of the button: the short stack shows aces first.
+    expect(s.hand!.toAct).toBe(1);
+    s = run(s, showE(1, 'As Ad'));
+    expect(s.hand!.toAct).toBe(2);
+    // Kings lose the main pot to the aces but still win the side pot from the queens.
+    expect(couldWinAPot(s.hand!, 2, parseCards('Ks Kd'))).toBe(true);
+    s = run(s, showE(2, 'Ks Kd'));
+    // Now the queens can win nothing: muck.
+    expect(couldWinAPot(s.hand!, 0, parseCards('Qs Qd'))).toBe(false);
+    s = run(s, { type: 'MUCK', seat: 0 });
+    expect(s.hand!.phase).toBe('COMPLETE');
+    // Main pot 300 to the aces; side pot 400 to the kings.
+    expect(stacks(s)).toEqual([700, 300, 1100]);
   });
 
   it('a seat conceding the main pot keeps a side pot its rival already conceded', () => {

@@ -76,7 +76,7 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
 4. **Betting** works as in any no-limit hold'em game.
 5. **The board.** For each street, every player still at the table sends their tokens for the next cards (players who folded keep doing this automatically), and the cards open for everyone.
-6. **Showdown.** A player shows by sending their own tokens for their hole cards, or mucks. In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
+6. **Showdown.** A player shows by sending their own tokens for their hole cards, or mucks. The browser mucks only a hand that can win nothing: in every pot it's in, someone in that same pot has already shown a better hand (a better hand shown by a short all-in decides only the pots that player is in). In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
 
 Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand.
 
@@ -121,6 +121,7 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 
 - **Create** (lobby): name, seats (2–9), blinds, buy-in, turn timer, and between hands either *deal automatically* or *wait for everyone ready*. The table link is the only access control. **Invite** shows the link and a QR code.
 - **Join:** open the link, enter a name, **Sit here**. The host presses **Start game**. A reload or reconnect returns your seat (it belongs to your browser's seat key).
+- **New device:** a player back on another device or browser (without their seat key) taps **Already playing on another device?**, then their own name. The host is asked, and only the host can **Allow** it, since anyone with the link could tap a name. The seat, its chips and its buy-ins then belong to the new device's key, and the old key is no longer seated. A seat in the hand in progress moves only after that hand, because the old device holds that hand's keys. The host's own seat can't move.
 - **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**. Once two are ready, the host can **deal without** the rest, who are sat out.
 - **During the game:** sit out and back in, rebuy up to the buy-in when below it, or leave (at the end of the hand).
 - **End game** (host): a hand in progress is played out, then no more are dealt. Every player sees the results (bought in, ended with, net), the fewest payments that settle everyone up, and their own browser's verification of the whole game.
@@ -142,6 +143,8 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 | `READY` | seated player | the hand number it's ready for |
 | `DEAL_NOW` | host | — |
 | `END` | host | — |
+| `MOVE_SEAT` | not seated | the seat that is theirs, on this new device |
+| `ANSWER_MOVE` | host | the asking key, allow or refuse |
 | `SIGN_HAND` | player in the hand | hand number, hand record hash |
 
 ## The relay

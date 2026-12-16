@@ -1,6 +1,5 @@
 import { type Card, fullDeck } from './cards.js';
 import type { RelayRecord, SignedEnvelope } from './chain.js';
-import { evaluate } from './evaluator.js';
 import { apply, createTable, eligibleSeats, handInProgress, legalActions, validateConfig } from './engine.js';
 import { type CryptoRequest, type CryptoVerdict, NeedCrypto } from './cardcrypto.js';
 import { canonicalize, hashOf } from './sig.js';
@@ -74,6 +73,10 @@ export interface Bodies {
   DEAL_NOW: Record<string, never>;
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
   END: Record<string, never>;
+  /** Not seated: this is the player at `seat`, on a new device. The host must allow it. */
+  MOVE_SEAT: { seat: number };
+  /** Host only: allow or refuse a MOVE_SEAT from `pub`. */
+  ANSWER_MOVE: { pub: string; allow: boolean };
 }
 
 /** What one player brought to the table and took away, for settling up. By key. */
@@ -238,6 +241,8 @@ export interface ProtocolState {
   ending: boolean;
   /** Buy-ins, cash-outs and stacks by key, for settling up. */
   ledger: Record<string, LedgerEntry>;
+  /** Seat moves waiting for the host: a new device's key, and the seat it says is theirs. */
+  moves: { pub: string; seat: number }[];
   lastSeq: number;
   lastTs: number;
 }
@@ -291,6 +296,7 @@ export function initialProtocolState(tableId: string): ProtocolState {
     halted: null,
     ending: false,
     ledger: {},
+    moves: [],
     lastSeq: -1,
     lastTs: 0,
   };
@@ -518,6 +524,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       run({ type: 'SIT', seat: b.seat, name: String(b.name ?? ''), ...(restored ? { stack: restored.stack } : {}) });
       if (restored) delete ps.resume![env.pub];
       ps.pubs[b.seat] = env.pub;
+      ps.moves = ps.moves.filter((m) => m.pub !== env.pub);
       // A seat bought (again, if they left before: what they took then stays cashed out).
       const sat = ps.table.seats[b.seat]!;
       const was = ps.ledger[env.pub];
@@ -566,6 +573,26 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       if (seat === null) ignore('not seated');
       run({ type: 'LEAVE', seat });
       return;
+    case 'MOVE_SEAT': {
+      if (seat !== null) ignore('already seated');
+      const to = (body as unknown as Bodies['MOVE_SEAT']).seat;
+      if (!Number.isInteger(to) || !ps.pubs[to]) ignore('nobody in that seat');
+      if (ps.pubs[to] === ps.host) ignore("the host's seat can't move");
+      ps.moves = ps.moves.filter((m) => m.pub !== env.pub);
+      if (ps.moves.length >= MAX_MOVES) ignore('too many seat moves waiting');
+      ps.moves.push({ pub: env.pub, seat: to });
+      return;
+    }
+    case 'ANSWER_MOVE': {
+      if (env.pub !== ps.host) ignore('only the host can move a seat');
+      const b = body as unknown as Bodies['ANSWER_MOVE'];
+      const req = ps.moves.find((m) => m.pub === b.pub);
+      if (!req) ignore('no such seat move');
+      ps.moves = ps.moves.filter((m) => m !== req);
+      if (b.allow !== true) return;
+      moveSeat(ps, req.seat, req.pub);
+      return;
+    }
     case 'HAND_KEY':
       return mentalKey(ps, env, seat, run, crypto);
     case 'SHARE':
@@ -607,6 +634,34 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     default:
       ignore('unknown message type');
   }
+}
+
+/** Most seat moves waiting at once (each new key may ask once). */
+const MAX_MOVES = 16;
+
+/**
+ * Hand `seat` to a new key: same player, new device. Its chips, buy-ins and readiness go with it;
+ * the old key is no longer seated. Only between that seat's hands: the old device holds the keys
+ * for a hand in progress, and a new one can't open those cards.
+ */
+function moveSeat(ps: ProtocolState, seat: number, pub: string): void {
+  const old = ps.pubs[seat];
+  if (!old) ignore('nobody in that seat');
+  if (seatOf(ps, pub) !== null) ignore('already seated');
+  const hand = ps.table.hand;
+  if (hand && handInProgress(ps.table) && hand.players[seat]) ignore('that seat is in a hand: move it after the hand');
+  const from = ps.ledger[old];
+  const into = ps.ledger[pub];
+  if (from) {
+    ps.ledger[pub] = into
+      ? { name: from.name, bought: into.bought + from.bought, cashed: into.cashed + from.cashed, stack: from.stack }
+      : { ...from };
+    delete ps.ledger[old];
+  }
+  ps.ready = ps.ready.map((p) => (p === old ? pub : p));
+  ps.pubs[seat] = pub;
+  // Anyone else asking for this seat was asking for the old key's seat.
+  ps.moves = ps.moves.filter((m) => m.seat !== seat);
 }
 
 /** A resumed table starts from another session's hand record: its hand number, chain link and stacks. */
@@ -719,6 +774,7 @@ function advance(ps: ProtocolState, steps: Step[]): void {
   }
   // Players who left are gone once their hand ends.
   ps.pubs = ps.pubs.map((p, i) => (ps.table.seats[i] ? p : null));
+  ps.moves = ps.moves.filter((m) => ps.pubs[m.seat]);
   if (!handInProgress(ps.table)) ps.mh = null;
 }
 
@@ -777,19 +833,6 @@ export function notReady(ps: ProtocolState): number[] {
     const pub = ps.pubs[seat];
     return !pub || !ps.ready.includes(pub);
   });
-}
-
-/** Show at showdown unless someone already showed a better hand (then muck). */
-export function showsDown(state: TableState, seat: number): boolean {
-  const hand = state.hand!;
-  // An all-in runout: hands are turned up before the board, so there's nothing to decide.
-  if (hand.runout) return true;
-  const mine = evaluate([...hand.players[seat]!.hole!, ...hand.board]);
-  for (const p of hand.players) {
-    if (!p || p.seat === seat || !p.shown) continue;
-    if (evaluate([...p.shown, ...hand.board]) > mine) return false;
-  }
-  return true;
 }
 
 // ---- mental poker (M5) -----------------------------------------------------------------------

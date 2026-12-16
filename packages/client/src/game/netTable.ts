@@ -20,7 +20,7 @@ import {
   TableSession,
   type Card,
   b64url,
-  evaluate,
+  couldWinAPot,
   handContext,
   holePositions,
   legalActions,
@@ -87,6 +87,13 @@ export interface OnlineInfo {
   ledger: { pub: string; name: string; bought: number; cashed: number; stack: number; net: number; me: boolean }[];
   /** To settle up: the fewest payments, by name. */
   settlement: { from: string; to: string; amount: number; fromMe: boolean; toMe: boolean }[];
+  /**
+   * Players back on a new device, asking for their seat (the host allows or refuses). `afterHand`:
+   * that seat is in the hand in progress, so it can only move once the hand ends.
+   */
+  moves: { pub: string; seat: number; name: string; mine: boolean; afterHand: boolean }[];
+  /** Seats a player on a new device could ask for (everyone's but the host's). */
+  movableSeats: number[];
 }
 
 export interface CreateTable {
@@ -428,6 +435,17 @@ export class NetTable implements TableController {
     if (this.mySeat() !== null) void this.send('LEAVE', {});
   }
 
+  /** On a new device: this seat is mine. The host must allow it. */
+  moveSeat(seat: number): void {
+    if (this.mySeat() !== null) return;
+    void this.send('MOVE_SEAT', { seat });
+  }
+
+  /** Host: allow or refuse a seat move. */
+  answerMove(pub: string, allow: boolean): void {
+    void this.send('ANSWER_MOVE', { pub, allow });
+  }
+
   destroy(): void {
     this.destroyed = true;
     window.removeEventListener('beforeunload', this.onUnload);
@@ -758,6 +776,13 @@ export class NetTable implements TableController {
         fromMe: t.from === this.pub,
         toMe: t.to === this.pub,
       })),
+      moves: ps.moves.map((m) => ({
+        ...m,
+        name: ps.table.seats[m.seat]?.name ?? `Seat ${m.seat + 1}`,
+        mine: m.pub === this.pub,
+        afterHand: handInProgress(ps.table) && !!ps.table.hand?.players[m.seat],
+      })),
+      movableSeats: ps.pubs.map((p, i) => (p && p !== ps.host ? i : -1)).filter((i) => i >= 0),
     };
   }
 
@@ -917,13 +942,15 @@ export class NetTable implements TableController {
     }
   }
 
-  /** At showdown: show unless someone has already shown a better hand (in an all-in runout, always). */
+  /**
+   * At showdown: show unless, in every pot this seat is in, someone in that pot has already shown a
+   * better hand (in an all-in runout, always show).
+   */
   private wouldShow(seat: number): boolean {
     const hand = this.ps.table.hand!;
     const mine = this.myHole?.hand === hand.number ? this.myHole.cards : null;
     if (hand.runout || !mine) return true;
-    const score = evaluate([...mine, ...hand.board]);
-    return !hand.players.some((p) => p && p.seat !== seat && p.shown && evaluate([...p.shown, ...hand.board]) > score);
+    return couldWinAPot(hand, seat, mine);
   }
 
   private maybePreAct(): void {

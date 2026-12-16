@@ -43,4 +43,8 @@ export interface TableController {
   dealNow?(): void;
   /** Host: end the game (a hand in progress is played out first). */
   endGame?(): void;
+  /** On a new device: ask the host to move this seat here. */
+  moveSeat?(seat: number): void;
+  /** Host: allow or refuse a seat move. */
+  answerMove?(pub: string, allow: boolean): void;
 }

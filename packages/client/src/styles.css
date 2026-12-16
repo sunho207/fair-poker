@@ -2896,6 +2896,44 @@ input[type='range'] {
   flex: none;
 }
 
+/* The host is asked to move a seat to a player's new device. */
+.move-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 16px 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(20, 30, 46, 0.92);
+  border: 1px solid var(--gold);
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+.move-request {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  justify-content: space-between;
+}
+.chip-btn-go {
+  border-color: var(--gold);
+  font-weight: 600;
+}
+.chip-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* Picking your own seat to move it here: over the seat, so it reads as "this one". */
+.seat-claim {
+  z-index: 5;
+  border-style: solid;
+  border-color: var(--gold);
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+}
+
 .verify-panel {
   position: fixed;
   left: 50%;
@@ -3024,16 +3062,23 @@ input[type='range'] {
 .table-screen {
   grid-template-rows: minmax(0, 1fr) auto;
 }
+.table-screen > .move-banner,
 .table-screen > .halt-banner {
   grid-row: 1;
+  /* One column for all: otherwise a banner sharing row 1 pushes the table into a new column. */
+  grid-column: 1;
   align-self: start;
+  /* Clear of the round menu button in the corner. */
+  margin-right: 60px;
   z-index: 8;
 }
 .table-screen > .table-area {
   grid-row: 1;
+  grid-column: 1;
 }
 .table-screen > .controls {
   grid-row: 2;
+  grid-column: 1;
 }
 /* Keyboard hints in the menu (desktop only). */
 .settings-item kbd {

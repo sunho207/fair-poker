@@ -273,6 +273,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
   const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
   const [inviteOpen, setInviteOpen] = useState(false);
+  /** Not seated: picking your own seat, to move it to this device. */
+  const [claiming, setClaiming] = useState(false);
   /** The game-over results were closed to look at the table (reopened from the dock). */
   const [resultsClosed, setResultsClosed] = useState(false);
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
@@ -630,16 +632,42 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           <DockStatus>Connecting…</DockStatus>
         </Dock>
       );
-    if (!o.seated)
+    if (!o.seated) {
+      const asked = o.moves.find((m) => m.mine);
+      if (asked)
+        return (
+          <Dock tone="quiet">
+            <DockStatus>
+              Asked the host to move {asked.name}'s seat to this device ·{' '}
+              {asked.afterHand ? 'It can move once this hand ends' : 'Waiting for the host'}
+            </DockStatus>
+          </Dock>
+        );
+      if (claiming)
+        return (
+          <Dock caption="Tap your name at the table. The host will be asked to move your seat and chips to this device.">
+            <button className="btn btn-call" type="button" onClick={() => setClaiming(false)}>
+              Cancel
+            </button>
+          </Dock>
+        );
+      const elsewhere = o.movableSeats.length > 0 && controller.moveSeat && (
+        <button className="chip-btn" type="button" onClick={() => setClaiming(true)}>
+          Already playing on another device?
+        </button>
+      );
       return o.freeSeats.length ? (
         <Dock caption="Enter your name, then pick an open seat">
           <JoinName />
+          {elsewhere}
         </Dock>
       ) : (
         <Dock tone="quiet">
           <DockStatus>The table is full · Watching</DockStatus>
+          {elsewhere}
         </Dock>
       );
+    }
     if (!o.started)
       return o.isHost ? (
         <Dock
@@ -742,6 +770,33 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           />
         </div>
         {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
+
+        {online?.isHost && controller.answerMove && online.moves.length > 0 && (
+          <div className="move-banner" role="alert">
+            {online.moves.map((m) => (
+              <div key={m.pub} className="move-request">
+                <div>
+                  <b>Someone on a new device says they're {m.name}.</b> Allow it only if it really is them: their seat and
+                  chips move to that device{m.afterHand ? ', once this hand ends' : ''}.
+                </div>
+                <div className="halt-actions">
+                  <button className="chip-btn" type="button" onClick={() => controller.answerMove!(m.pub, false)}>
+                    Refuse
+                  </button>
+                  <button
+                    className="chip-btn chip-btn-go"
+                    type="button"
+                    disabled={m.afterHand}
+                    title={m.afterHand ? 'After this hand' : undefined}
+                    onClick={() => controller.answerMove!(m.pub, true)}
+                  >
+                    Allow
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {online?.halt && (
           <div className="halt-banner" role="alert">
@@ -889,6 +944,28 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                       }}
                     >
                       Sit here
+                    </button>
+                  );
+                })}
+
+              {online &&
+                claiming &&
+                !online.seated &&
+                online.status === 'live' &&
+                online.movableSeats.map((seat) => {
+                  const pos = layout(seat, hero, n, portrait, aspect);
+                  return (
+                    <button
+                      key={`claim-${seat}`}
+                      type="button"
+                      className="seat-open seat-claim"
+                      style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
+                      onClick={() => {
+                        controller.moveSeat?.(seat);
+                        setClaiming(false);
+                      }}
+                    >
+                      I'm {state.seats[seat]?.name ?? `Seat ${seat + 1}`}
                     </button>
                   );
                 })}

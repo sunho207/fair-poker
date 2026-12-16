@@ -568,6 +568,24 @@ function startShowdown(s: TableState): void {
   advanceShowdown(s);
 }
 
+/**
+ * At showdown: could `hole` still win (or split) any pot this seat is in? It can't only when, in
+ * every one of its pots, someone in that same pot has already shown a better hand. A hand shown
+ * by a player who isn't in a side pot says nothing about that side pot.
+ */
+export function couldWinAPot(hand: Hand, seat: number, hole: readonly Card[]): boolean {
+  if (hand.board.length !== 5) return true;
+  const mine = evaluate([...hole, ...hand.board]);
+  return computePots(hand.players).some(
+    (pot) =>
+      pot.eligible.includes(seat) &&
+      !pot.eligible.some((o) => {
+        const p = hand.players[o];
+        return o !== seat && p && !p.mucked && p.shown && evaluate([...p.shown, ...hand.board]) > mine;
+      }),
+  );
+}
+
 /** True when every other seat this seat could beat for a pot has mucked. */
 function uncontested(hand: Hand, seat: number): boolean {
   for (const pot of computePots(hand.players)) {

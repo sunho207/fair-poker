@@ -15,7 +15,7 @@ import {
   eligibleSeats,
   legalActions,
 } from '../src/index.js';
-import { CONFIG, Harness } from './harness.js';
+import { CONFIG, Harness, nameOf } from './harness.js';
 
 readyNode();
 export const backend = shuffleApi;
@@ -40,8 +40,10 @@ export class Mental {
   get mh(): MentalHand {
     return this.ps.mh!;
   }
+  /** Whoever holds the seat now (p0, p1, … by seat, unless a seat moved to another key). */
   name(seat: number): string {
-    return `p${seat}`;
+    const pub = this.ps.pubs[seat];
+    return pub ? nameOf(this.h, pub) : `p${seat}`;
   }
 
   key(name: string, hand: number): HandKey {

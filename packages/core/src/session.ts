@@ -9,6 +9,7 @@ import {
   haltTable,
   initialProtocolState,
   ledgerNet,
+  seatOf,
   settle,
 } from './protocol.js';
 import { type CardCryptoBackend, type CryptoVerdict, CryptoRunner, NeedCrypto } from './cardcrypto.js';
@@ -263,6 +264,11 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     const env = rec.env;
     if (env && r.outcome !== 'IGNORE' && r.outcome !== 'FAULT') {
       if (env.type === 'JOIN' && !names.has(env.pub)) names.set(env.pub, (env.body as Bodies['JOIN']).name);
+      if (env.type === 'ANSWER_MOVE') {
+        const moved = (env.body as Bodies['ANSWER_MOVE']).pub;
+        const seat = seatOf(r.state, moved);
+        if (seat !== null && !names.has(moved)) names.set(moved, r.state.table.seats[seat]?.name ?? '');
+      }
       if (env.type === 'HAND_KEY') {
         const list = handKeys.get(env.hand) ?? [];
         list.push({ pub: env.pub, key: (env.body as Bodies['HAND_KEY']).publicKey });
