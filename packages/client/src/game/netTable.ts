@@ -21,6 +21,8 @@ import {
   type Card,
   b64url,
   couldWinAPot,
+  streetPositions,
+  streetsStillOwed,
   handContext,
   holePositions,
   legalActions,
@@ -181,8 +183,10 @@ class SentLog {
 }
 
 /** The decision a message answers, for types where a seat answers once. */
-function decisionOf(type: MsgType, base: string, body: unknown): string | null {
+function decisionOf(type: MsgType, base: string, body: unknown, hand: number): string | null {
   if (type === 'ACT' || type === 'SHUFFLE') return `${type}|${base}`;
+  // Resent as signed (proofs are randomised); one per hand and set of positions.
+  if (type === 'FOLD_SHARES') return `${type}|${hand}|${(body as Bodies['FOLD_SHARES']).tokens.map((t) => t.position).join(',')}`;
   if (type === 'SIGN_HAND') return `${type}|${(body as Bodies['SIGN_HAND']).hand}`;
   if (type === 'HAND_KEY') return null; // the stored hand key itself makes a resend identical
   if (type === 'SHARE' || type === 'MUCK') return `SHARE|${base}`;
@@ -301,6 +305,7 @@ export class NetTable implements TableController {
   /** Mental: duties already done (by wait key), one in progress, and this seat's own hole cards. */
   private dutiesDone = new Set<string>();
   private dutyBusy = false;
+  private foldBusy = false;
   private myHole: { hand: number; cards: Card[] } | null = null;
   /** When the shuffle on the felt started (mental: it lasts while keys and passes go round). */
   private shuffleShownAt = 0;
@@ -343,13 +348,16 @@ export class NetTable implements TableController {
   }
 
   /**
-   * Mental poker: while this seat is in a hand it still owes shares for (folded or not), leaving
-   * forfeits the hand, so the browser asks first (spec: "Leaving now forfeits this hand").
+   * Mental poker: while this seat is in a hand it still owes shares for, leaving forfeits the hand,
+   * so the browser asks first (spec: "Leaving now forfeits this hand"). A seat that has folded and
+   * sent its shares for the rest of the board owes nothing, and can go.
    */
   private onUnload = (e: BeforeUnloadEvent): void => {
     const seat = this.mySeat();
     const hand = this.ps.table.hand;
+    const mh = this.ps.mh;
     if (seat === null || !hand || !handInProgress(this.ps.table) || !hand.players[seat]) return;
+    if (hand.players[seat]!.folded && mh && hand.phase !== 'DEAL_HOLE' && streetsStillOwed(this.ps.table, mh, seat).length === 0) return;
     e.preventDefault();
     e.returnValue = 'Leaving now forfeits this hand.';
   };
@@ -576,7 +584,7 @@ export class NetTable implements TableController {
     if (!signer || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.halt) return false;
     const w = this.ps.wait;
     const b = base ?? this.session.chain.lastHash;
-    const decision = decisionOf(type, b, body);
+    const decision = decisionOf(type, b, body, hand ?? this.ps.table.handNumber);
     let env = decision ? this.sent.get(decision) : undefined;
     if (!env) {
       env = await signEnvelope(signer, {
@@ -841,6 +849,7 @@ export class NetTable implements TableController {
     if (!w || this.status !== 'live') return;
     const now = this.relayNow();
     void this.mentalDuties();
+    void this.foldShares();
     // Someone's deadline passed: ask the relay for a tick so the timeout takes effect.
     if (now >= w.deadline + TICK_GRACE_MS && Date.now() - this.lastTickAsk >= TICK_RETRY_MS) {
       this.lastTickAsk = Date.now();
@@ -856,6 +865,44 @@ export class NetTable implements TableController {
       if (!record.stacks.some((s) => s.pub === this.pub)) continue;
       this.receiptSent.add(record.hand);
       void this.send('SIGN_HAND', { hand: record.hand, hash });
+    }
+  }
+
+  /**
+   * Mental poker: once this seat has folded, send its tokens for the rest of the board at once, so it
+   * owes nothing more this hand and the player can close the app. (While a street's shares are owed
+   * right now, those go first, as usual; then the rest.)
+   */
+  private async foldShares(): Promise<void> {
+    if (this.foldBusy || this.status !== 'live') return;
+    const seat = this.mySeat();
+    const mh = this.ps.mh;
+    const t = this.ps.table;
+    const w = this.ps.wait;
+    if (seat === null || !mh || !handInProgress(t) || !t.hand?.players[seat]?.folded || !mh.order.includes(seat)) return;
+    if (w?.kind === 'shares' && w.owed[seat]) return;
+    const streets = streetsStillOwed(t, mh, seat);
+    if (!streets.length) return;
+    const positions = streets.flatMap((st) => streetPositions(mh.order, st)).sort((a, b) => a - b);
+    const duty = `fold:${mh.hand}:${positions.join(',')}`;
+    if (this.dutiesDone.has(duty)) return;
+    this.foldBusy = true;
+    try {
+      const key = loadHandKey(this.tableId, mh.hand);
+      const player = mh.keys.findIndex((k) => k.seat === seat);
+      if (!key || player < 0) return;
+      const cw = cryptoWorker();
+      const h = await this.session.crypto!.handle(mh.hand);
+      const tokens = [];
+      for (const position of positions) {
+        const tk = await cw.revealToken(h, position, key.secret, player);
+        tokens.push({ position, token: b64url(tk.token), proof: b64url(tk.proof) });
+      }
+      if (await this.send('FOLD_SHARES', { tokens }, undefined, mh.hand)) this.dutiesDone.add(duty);
+    } catch (e) {
+      console.warn('[table] fold shares failed:', e);
+    } finally {
+      this.foldBusy = false;
     }
   }
 

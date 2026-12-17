@@ -736,7 +736,10 @@ function fault(s: TableState, seats: readonly number[], reason: string): void {
   for (const p of handSeats(hand)) {
     const player = s.seats[p.seat]!;
     if (faulty.includes(p.seat)) {
-      const penalty = Math.min(p.startStack, Math.max(p.committed, maxLive, s.config.bigBlind));
+      // A seat still in the hand pays what it would have had to put in to see it through. A seat
+      // that had already folded (e.g. timed out after dropping) had nothing more at stake: it loses
+      // only what it put in, like any fold.
+      const penalty = p.folded ? p.committed : Math.min(p.startStack, Math.max(p.committed, maxLive, s.config.bigBlind));
       player.stack -= penalty - p.committed; // committed chips are already off the stack
       pool += penalty;
     } else if (p.folded) {

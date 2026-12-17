@@ -87,9 +87,11 @@ describe('random simulation', () => {
       expect(r.net.reduce((a, b) => a + b, 0)).toBe(0);
       if (r.outcome === 'FORFEIT') {
         for (const f of r.faultSeats) {
-          const start = s.hand!.players[f]!.startStack;
-          // Stalling costs at least a big blind (or everything, if short).
-          expect(r.net[f]).toBeLessThanOrEqual(-Math.min(start, s.config.bigBlind));
+          const hs = s.hand!.players[f]!;
+          // A seat that had folded loses what it put in; one still in the hand pays at least a big
+          // blind (or everything, if short).
+          if (hs.folded) expect(r.net[f]! + hs.committed).toBe(0);
+          else expect(r.net[f]).toBeLessThanOrEqual(-Math.min(hs.startStack, s.config.bigBlind));
         }
       }
     }

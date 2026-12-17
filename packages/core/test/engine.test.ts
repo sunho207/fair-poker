@@ -198,9 +198,17 @@ describe('fault settlement', () => {
     expect(stacks(s)).toEqual([1310, 990, 700]);
   });
 
-  it('a folded staller pays as if they had called the biggest live commitment', () => {
+  it('a folded staller loses only what it put in: the live seats get their bets back and split it', () => {
+    // Seat 1 folded its small blind (10); seats 0 and 2 have 300 each in.
     const s = run(bigPot(), { type: 'FAULT', seats: [1], reason: 'missed river share' });
-    expect(stacks(s)).toEqual([1150, 700, 1150]);
+    expect(s.hand!.result!.outcome).toBe('FORFEIT');
+    expect(stacks(s)).toEqual([1005, 990, 1005]);
+  });
+
+  it('a staller still in the hand pays as if they had called the biggest live commitment', () => {
+    const s = run(bigPot(), { type: 'FAULT', seats: [2], reason: 'missed river share' });
+    // Seat 2 pays 300; seat 1's folded 10 joins it; seat 0, the only live seat, gets its 300 back and all 310.
+    expect(stacks(s)).toEqual([1310, 990, 700]);
   });
 
   it('pays at least a big blind even with nothing committed', () => {

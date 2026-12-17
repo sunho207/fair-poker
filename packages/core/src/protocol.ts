@@ -60,6 +60,12 @@ export interface Bodies {
   SHARE: { tokens: { position: number; token: string; proof: string }[] };
   /** Mental, showdown: decline to show (the same decision as a showdown SHARE). */
   MUCK: Record<string, never>;
+  /**
+   * Mental, a seat that has folded: its tokens (with proofs) for every board card still to come,
+   * all at once, so it owes nothing more this hand and can go. Safe: a card still opens only once
+   * every player's token for it is in.
+   */
+  FOLD_SHARES: { tokens: { position: number; token: string; proof: string }[] };
   ACT: { action: Action };
   SIT_OUT: Record<string, never>;
   BACK: Record<string, never>;
@@ -429,6 +435,8 @@ function decisionKey(env: SignedEnvelope | Envelope): string | null {
       return `${env.type}|${env.pub}|${(env.body as Bodies['SIGN_HAND']).hand}`;
     case 'HAND_KEY':
       return `${env.type}|${env.pub}|${env.hand}`;
+    // FOLD_SHARES isn't a decision: a seat's token for a card is always the same, every one is
+    // proven, and once sent nothing more is owed (a second message is ignored).
     // A showdown share and a muck answer the same decision.
     case 'SHARE':
     case 'MUCK':
@@ -597,6 +605,8 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       return mentalKey(ps, env, seat, run, crypto);
     case 'SHARE':
       return mentalShare(ps, env, seat, run, crypto);
+    case 'FOLD_SHARES':
+      return mentalFoldShares(ps, env, seat, run, crypto);
     case 'MUCK': {
       const w = ps.wait;
       if (w?.kind !== 'show' || w.seat !== seat || env.base !== w.anchorHash) ignore('not your turn to show');
@@ -691,7 +701,20 @@ function updateLedger(prev: ProtocolState, ps: ProtocolState, steps: Step[]): vo
     const entry = pub ? ps.ledger[pub] : undefined;
     if (!pub || !entry || ps.pubs[seat] === pub) return;
     let last = prev.table.seats[seat]?.stack ?? 0;
-    for (const st of steps) if (st.state.seats[seat]) last = st.state.seats[seat]!.stack;
+    for (const st of steps) {
+      const p = st.state.seats[seat];
+      if (p) last = p.stack;
+      else {
+        // Left between hands: they take the stack they had. Otherwise the step that ended a hand
+        // also freed the seat of a player who left during it, and may have moved their chips (a
+        // penalty, a pot): what they leave with is the hand's result.
+        if (st.event.type === 'LEAVE') break;
+        const hand = st.state.hand;
+        const hs = hand?.result ? hand.players[seat] : null;
+        if (hs) last = hs.startStack + hand!.result!.net[seat]!;
+        break;
+      }
+    }
     entry.cashed += last;
     entry.stack = 0;
   });
@@ -947,6 +970,19 @@ function mentalShare(ps: ProtocolState, env: Envelope, seat: number | null, run:
     positions = w.positions;
   } else ignore('no shares owed');
 
+  if (!checkTokens(mh, env, seat, positions, crypto)) return;
+
+  if (w.kind === 'show') {
+    run({ type: 'SHOW', seat, cards: openCards(mh, positions, crypto) });
+    return;
+  }
+  const phase = sharePhase(ps.table)!;
+  (mh.shared[phase] ??= []).push(seat);
+  phaseDone(ps, run, crypto);
+}
+
+/** Check a seat's tokens for exactly `positions`. False if one is bad (the seat is faulted). */
+function checkTokens(mh: MentalHand, env: Envelope, seat: number, positions: number[], crypto: Crypto): boolean {
   const tokens = (env.body as Bodies['SHARE'])?.tokens;
   if (!Array.isArray(tokens) || tokens.length !== positions.length) ignore('wrong number of shares');
   const sorted = [...tokens].sort((a, b) => a.position - b.position);
@@ -959,29 +995,52 @@ function mentalShare(ps: ProtocolState, env: Envelope, seat: number | null, run:
   const bad = checks.findIndex((v) => !v.ok);
   if (bad >= 0) {
     const v = checks[bad] as { error: string };
-    return crypto.fault(seat, `bad share for position ${sorted[bad]!.position}: ${v.error}`);
+    crypto.fault(seat, `bad share for position ${sorted[bad]!.position}: ${v.error}`);
+    return false;
   }
+  return true;
+}
 
-  const open = (positions: number[]) =>
-    crypto.checkAll(positions.map((position) => ({ op: 'unmask' as const, hand: mh.hand, position }))).map((v) => {
-      if (!v.ok || v.card === undefined) throw new Error(`unmask failed after every share verified: ${v.ok ? 'no card' : v.error}`);
-      return v.card as Card;
-    });
+function openCards(mh: MentalHand, positions: number[], crypto: Crypto): Card[] {
+  return crypto.checkAll(positions.map((position) => ({ op: 'unmask' as const, hand: mh.hand, position }))).map((v) => {
+    if (!v.ok || v.card === undefined) throw new Error(`unmask failed after every share verified: ${v.ok ? 'no card' : v.error}`);
+    return v.card as Card;
+  });
+}
 
-  if (w.kind === 'show') {
-    run({ type: 'SHOW', seat, cards: open(positions) });
-    return;
-  }
-  const phase = sharePhase(ps.table)!;
-  (mh.shared[phase] ??= []).push(seat);
-  if (mh.order.some((s) => !mh.shared[phase]!.includes(s))) return;
-  // Everyone's in for this phase.
+/** If every seat is in for the current share phase, deal the hole cards or open the street. */
+function phaseDone(ps: ProtocolState, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  const mh = ps.mh!;
+  const phase = sharePhase(ps.table);
+  if (!phase || mh.order.some((s) => !(mh.shared[phase] ?? []).includes(s))) return;
   if (phase === 'hole') {
     // Nobody's hole cards become public: each owner opens its own from these shares, privately.
     run({ type: 'DEAL_HOLE', holes: Array.from({ length: ps.table.config.maxSeats }, () => null) });
   } else {
-    run({ type: 'REVEAL', cards: open(streetPositions(mh.order, phase)) });
+    run({ type: 'REVEAL', cards: openCards(mh, streetPositions(mh.order, phase), crypto) });
   }
+}
+
+/** Streets whose cards aren't out yet and that `seat` hasn't sent its tokens for. */
+export function streetsStillOwed(t: TableState, mh: MentalHand, seat: number): ('flop' | 'turn' | 'river')[] {
+  const board = t.hand?.board.length ?? 0;
+  const need = { flop: 3, turn: 4, river: 5 } as const;
+  return (['flop', 'turn', 'river'] as const).filter((st) => board < need[st] && !(mh.shared[st] ?? []).includes(seat));
+}
+
+/** A folded seat sends its tokens for the rest of the board now, and owes nothing more this hand. */
+function mentalFoldShares(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
+  if (seat === null) ignore('not seated');
+  const mh = ps.mh;
+  const hand = ps.table.hand;
+  if (!mh || !hand || !handInProgress(ps.table) || env.hand !== mh.hand) ignore('stale share');
+  if (!hand.players[seat]?.folded || !mh.order.includes(seat)) ignore('only a seat that has folded sends its board shares early');
+  const streets = streetsStillOwed(ps.table, mh, seat);
+  if (streets.length === 0) ignore('no shares owed');
+  const positions = streets.flatMap((st) => streetPositions(mh.order, st)).sort((a, b) => a - b);
+  if (!checkTokens(mh, env, seat, positions, crypto)) return;
+  for (const st of streets) (mh.shared[st] ??= []).push(seat);
+  phaseDone(ps, run, crypto);
 }
 
 function mentalWait(ps: ProtocolState, rec: RelayRecord, hash: string): Wait | null {

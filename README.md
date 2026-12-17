@@ -75,10 +75,10 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 2. **Shuffle.** Starting left of the button, each player in turn shuffles and re-encrypts the deck and sends it with its shuffle proof. Every browser verifies every pass before the next. The deck is uniformly random if any one player shuffled honestly.
 3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
 4. **Betting** works as in any no-limit hold'em game.
-5. **The board.** For each street, every player still at the table sends their tokens for the next cards (players who folded keep doing this automatically), and the cards open for everyone.
+5. **The board.** For each street, every player still at the table sends their tokens for the next cards, and the cards open for everyone. A player who folds sends their tokens for every board card still to come at once (`FOLD_SHARES`), so they owe nothing more that hand and can close the app. This gives nothing away: a card still opens only when every player's token for it is in.
 6. **Showdown.** A player shows by sending their own tokens for their hole cards, or mucks. The browser mucks only a hand that can win nothing: in every pot it's in, someone in that same pot has already shown a better hand (a better hand shown by a short all-in decides only the pots that player is in). In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
 
-Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand.
+Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand. After folding, once the board tokens are sent, it doesn't ask.
 
 ## Records and the chain
 
@@ -115,7 +115,9 @@ All deadlines are measured in the relay's time (record timestamps): no browser's
 A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sits the faulting player out, and:
 
 - **Before the hole cards are dealt:** the hand is **void**. Everyone's chips are restored.
-- **After:** the hand is **forfeit**. Each faulting player pays a penalty of the most anyone still in has put in (at least the big blind, at most their stack at the start of the hand). The penalty and folded players' chips are split among the players still in, whose own bets are returned. If nobody is still in, the hand is void.
+- **After:** the hand is **forfeit**. A faulting player still in the hand pays a penalty of the most anyone still in has put in (at least the big blind, at most their stack at the start of the hand): what it would have cost to see the hand through. A faulting player who had already folded, for example one whose turn timed out after they dropped, loses only what they put in, like any fold. The penalties and folded players' chips are split among the players still in, whose own bets are returned. If nobody is still in, the hand is void.
+  A folded player who stalls gains nothing, but the forfeit returns the bets of the players still in. So two players working together could use it to save one of them from losing an all-in, at the cost of the other's fold. Players working together can't be stopped in any online poker (they can also share their cards over the phone); the faulting player is named in the hand's record.
+- **Leaving during a hand:** the player is folded, and their seat is freed when the hand ends. They cash out with what they have after the hand, penalty included.
 
 ## Running a table
 
@@ -138,6 +140,7 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 | `SHUFFLE` | each player in turn | re-encrypted deck, Bayer–Groth proof |
 | `SHARE` | players owing tokens | positions, tokens, DLEQ proofs |
 | `MUCK` | player at showdown | — |
+| `FOLD_SHARES` | player who has folded | tokens and DLEQ proofs for every board card still to come |
 | `ACT` | player to act | fold, check, call, bet, raise or all-in, with amount |
 | `SIT_OUT`, `BACK`, `REBUY`, `LEAVE` | seated player | — |
 | `READY` | seated player | the hand number it's ready for |
@@ -167,7 +170,8 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   - every relay signature, chain link and player signature;
   - every key, shuffle and token proof, counted per hand;
   - every pot, recomputed from the moves;
-  - every receipt.
+  - every receipt;
+  - that the chips add up: everything bought in is cashed out, in front of a player, or in the pot, and the ledger agrees with the table. If not, the game doesn't verify, and the results aren't shown as checked.
 
   The **game fingerprint** is the hash of the last record, and every honest screen shows the same one. Two sections, closed to begin with, show what was checked (counted, hand by hand) and the keys and the maths: the relay's and every player's public keys, each hand's public keys (the secret keys never leave each player's device), and how cards are locked, shuffled and opened.
 - **Offline:** `verify-cli session.json` does the same checks on an exported session, with the shuffle module in Node, then recomputes the results (bought in, ended with, net) and who pays whom from the records alone. `verify-cli proof.json` checks a halt proof. `verify-cli vectors` checks this machine's shuffle build against the test vectors.

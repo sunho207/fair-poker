@@ -313,6 +313,24 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     to: ps.ledger[t.to]?.name ?? t.to,
     amount: t.amount,
   }));
+  // Chips only move between players: everything bought in is cashed out, in front of someone, or
+  // in the pot of the hand in progress; and what the ledger says is in front of players is what the
+  // table says. Results and payments are only shown as verified if both hold.
+  const entries = Object.values(ps.ledger);
+  const hand = ps.table.hand;
+  const inPot = hand && hand.phase !== 'COMPLETE' ? hand.players.reduce((n, p) => n + (p?.committed ?? 0), 0) : 0;
+  const bought = entries.reduce((n, e) => n + e.bought, 0);
+  const accounted = entries.reduce((n, e) => n + e.cashed + e.stack, 0) + inPot;
+  if (accounted !== bought) {
+    report.error = `the chips don't add up: ${bought} bought in, but ${accounted} cashed out, in front of players or in the pot`;
+    return report;
+  }
+  const onTable = ps.table.seats.reduce((n, p) => n + (p?.stack ?? 0), 0);
+  const inLedger = entries.reduce((n, e) => n + e.stack, 0);
+  if (onTable !== inLedger) {
+    report.error = `the chips don't add up: ${onTable} on the table, but the ledger has ${inLedger} in front of players`;
+    return report;
+  }
   report.ok = true;
   return report;
 }

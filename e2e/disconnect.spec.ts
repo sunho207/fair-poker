@@ -166,3 +166,57 @@ test('dropped mid-hand, back on a new device two hands later: the host moves the
   await agreeAndVerify([a.page, b.page, phone.page], back + 2);
   await Promise.all([a.context.close(), b.context.close(), phone.context.close()]);
 });
+
+test('a player who folds and closes the app owes nothing: the hand plays out at once, with no penalty', async ({ browser }) => {
+  test.setTimeout(300_000);
+  const { a, b, c } = await setupTable(browser);
+  const calSeat = (await debug(c.page)).seat!;
+  type Peek = { outcome: string | null; hand: number; owes: boolean; committed: number };
+  const peek = (page: Page, seat: number) =>
+    page.evaluate((seat) => {
+      const ps = (window as unknown as { __fairpoker: { ps: { table: { hand: { number: number; phase: string; board: unknown[]; result?: { outcome: string }; players: ({ committed: number } | null)[] } | null }; mh: { shared: Record<string, number[]> } | null } } }).__fairpoker.ps;
+      const hand = ps.table.hand;
+      const need = { flop: 3, turn: 4, river: 5 } as Record<string, number>;
+      const owes = !!hand && !!ps.mh && ['flop', 'turn', 'river'].some((st) => (hand.board.length < need[st]!) && !(ps.mh!.shared[st] ?? []).includes(seat));
+      return { outcome: hand?.result?.outcome ?? null, hand: hand?.number ?? 0, owes, committed: hand?.players[seat]?.committed ?? 0 };
+    }, seat) as Promise<Peek>;
+
+  // Ava bets or raises whenever she can; Ben calls; Cal checks until he faces a bet, then folds.
+  const aSeat = (await debug(a.page)).seat!;
+  const t0 = Date.now();
+  for (let folded = false; !folded; ) {
+    expect(Date.now() - t0, 'never folded').toBeLessThan(120_000);
+    const d = await debug(a.page);
+    if (d.phase === 'BET' && d.queue === 0 && d.toAct === aSeat) await a.page.keyboard.press('r');
+    else if (d.phase === 'BET' && d.toAct === calSeat) {
+      const facing = await c.page.evaluate(() => {
+        const t = (window as unknown as { __fairpoker: { ps: { table: { hand: { currentBet: number; players: ({ streetBet: number } | null)[]; toAct: number } } } } }).__fairpoker.ps.table;
+        return t.hand.currentBet > t.hand.players[t.hand.toAct]!.streetBet;
+      });
+      await c.page.keyboard.press(facing ? 'f' : 'c');
+      folded = facing;
+    } else await act(b.page);
+    await a.page.waitForTimeout(200);
+  }
+  await expect.poll(async () => (await debug(a.page)).toAct !== calSeat).toBe(true);
+  const hand = (await debug(a.page)).hand;
+  // His browser sends his shares for the rest of the board straight away; then he closes the app.
+  await expect.poll(async () => (await peek(a.page, calSeat)).owes, { timeout: 20_000 }).toBe(false);
+  const committed = (await peek(a.page, calSeat)).committed;
+  const before = (await debug(a.page)).stacks[calSeat]!;
+  await c.page.close();
+
+  // The hand plays out between Ava and Ben, well inside the 30 s share timer, to a real result.
+  const started = Date.now();
+  await playUntil([a.page, b.page], async () => {
+    const p = await peek(a.page, calSeat);
+    return p.hand === hand && p.outcome !== null;
+  }, 60_000);
+  expect((await peek(a.page, calSeat)).outcome).toBe('NORMAL');
+  expect(Date.now() - started).toBeLessThan(25_000);
+  // Cal lost only what he had put in before folding.
+  expect((await debug(a.page)).stacks[calSeat]).toBe(before);
+  expect(committed).toBeGreaterThanOrEqual(0);
+  await agreeAndVerify([a.page, b.page], hand);
+  await Promise.all([a.context.close(), b.context.close(), c.context.close()]);
+});
