@@ -1,6 +1,6 @@
 {
   "name": "@fairpoker/verify-cli",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "Check an exported Fair Poker session, or a relay halt proof, offline",

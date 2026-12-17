@@ -63,13 +63,20 @@ test('joins, a rebuy and a leave are announced to everyone, and kept in the hand
     await a.page.waitForTimeout(250);
   }
   const others = pages.filter((_, i) => i !== rebuyer);
-  for (const p of others) await expect(notice(p)).toContainText(`${names[rebuyer]} rebought $25 (bought in $50 in all)`);
+  // Shown once each screen has caught up with the hand that busted them (it may still be animating).
+  for (const p of others) await expect(notice(p)).toContainText(`${names[rebuyer]} rebought $25 (bought in $50 in all)`, { timeout: 20_000 });
 
   // Ben leaves from the table menu (mid-hand: he's asked, and folds).
   await b.page.getByRole('button', { name: 'Table menu' }).click();
   await b.page.getByRole('menuitem', { name: /Leave table/ }).or(b.page.getByRole('button', { name: /Leave table/ })).first().click();
   const confirm = b.page.getByRole('button', { name: 'Leave', exact: true });
   if (await confirm.isVisible().catch(() => false)) await confirm.click();
+  // The hand Ben is leaving, if he's dealt into one (if not, he leaves at once and that gives nothing away).
+  const benSeat = (await debug(b.page)).seat!;
+  const leftHand = await a.page.evaluate((seat) => {
+    const t = (window as unknown as { __fairpoker: { ps: { table: { hand: { number: number; phase: string; players: unknown[] } | null } } } }).__fairpoker.ps.table;
+    return t.hand && t.hand.phase !== 'COMPLETE' && t.hand.players[seat] ? t.hand.number : null;
+  }, benSeat);
   // Ava and Cal play on; they're told Ben is leaving (if a hand was on) and then what he left with.
   const left = a.page.locator('.toast-notice', { hasText: /Ben left( with \$[\d.]+|, out of chips)/ });
   const t1 = Date.now();
@@ -78,6 +85,13 @@ test('joins, a rebuy and a leave are announced to everyone, and kept in the hand
     for (const p of [a.page, c.page]) await p.keyboard.press('c').catch(() => {});
     await a.page.waitForTimeout(250);
   }
+  // It never gives the result away: by the time it shows, the hand on screen is over.
+  const shown = await a.page.evaluate(() => {
+    const st = (window as unknown as { __fairpoker: { getSnapshot(): { state: { hand: { phase: string; number: number } | null } } } }).__fairpoker.getSnapshot().state;
+    return st.hand ? `${st.hand.number}:${st.hand.phase}` : 'none';
+  });
+  console.log('ON SCREEN WHEN TOLD:', shown);
+  if (leftHand !== null) expect(shown === 'none' || shown.endsWith(':COMPLETE') || !shown.startsWith(`${leftHand}:`), `told during hand ${leftHand}`).toBe(true);
   const leftText = await left.innerText();
   console.log('NOTICE:', leftText);
 

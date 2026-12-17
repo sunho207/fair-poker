@@ -35,6 +35,7 @@ import {
   ledgerNet,
   ledgerNow,
   tableNotices,
+  type TableNotice,
   nameTaken,
   settle,
   verifySession,
@@ -680,30 +681,55 @@ export class NetTable implements TableController {
         if (st.state.hand?.phase === 'COMPLETE' && st.state.hand.result) this.snapshot = { ...this.snapshot, history: withHand(this.snapshot.history, st.state) };
       }
     }
-    this.noteChanges(before, animate);
     if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub) console.warn('[table] your message was ignored:', r.reason);
-    if (animate) {
-      this.enqueue(r.steps);
-      this.pump();
-    }
+    if (animate) this.enqueue(r.steps);
+    this.noteChanges(before, animate);
+    if (animate) this.pump();
     this.refresh();
     return true;
   }
 
-  /** Who joined, rebought, is leaving, left or moved in this record: kept for the history, and shown if live. */
+  /**
+   * Who joined, rebought, is leaving, left or moved in this record. Caught up (a reload): straight
+   * into the history. Live: once the screen has shown everything before them, so a notice never
+   * gives away a hand's result ("Ben left with $75") while its cards are still being dealt.
+   */
   private noteChanges(before: ProtocolState, live: boolean): void {
     const found = tableNotices(before, this.ps);
     if (!found.length) return;
     const hand = this.ps.table.handNumber;
-    const first = (this.notices.at(-1)?.id ?? 0) + 1;
-    this.notices = [...this.notices, ...found.map((notice, i) => ({ id: first + i, hand, notice }))].slice(-200);
-    if (!live) return;
-    this.liveNotice = { id: first, notices: found };
+    if (!live) {
+      this.keepNotices(hand, found);
+      return;
+    }
+    this.pendingNotices.push({ hand, notices: found, after: this.queue.length });
+    this.showDueNotices();
+  }
+
+  /** Notices waiting for the steps queued before them to be shown. */
+  private pendingNotices: { hand: number; notices: TableNotice[]; after: number }[] = [];
+
+  /** A step was shown (or the queue cleared): show the notices it was holding back. */
+  private showDueNotices(): void {
+    const due = this.pendingNotices.filter((p) => p.after <= 0);
+    if (!due.length) return;
+    this.pendingNotices = this.pendingNotices.filter((p) => p.after > 0);
+    const found = due.flatMap((p) => p.notices);
+    for (const p of due) this.keepNotices(p.hand, p.notices);
+    // Ones still up (a moment ago) stay, with these after them.
+    const shown = this.liveNotice ? this.liveNotice.notices : [];
+    this.liveNotice = { id: this.notices.at(-1)!.id, notices: [...shown, ...found].slice(-3) };
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = setTimeout(() => {
       this.liveNotice = null;
       this.refresh();
     }, NOTICE_MS);
+    this.refresh();
+  }
+
+  private keepNotices(hand: number, found: TableNotice[]): void {
+    const first = (this.notices.at(-1)?.id ?? 0) + 1;
+    this.notices = [...this.notices, ...found.map((notice, i) => ({ id: first + i, hand, notice }))].slice(-200);
   }
 
   /** Ask the relay for a record by hash; null if it has none or doesn't answer in time. */
@@ -742,8 +768,10 @@ export class NetTable implements TableController {
     const show = () => {
       this.queueTimer = null;
       const step = this.queue.shift();
+      for (const p of this.pendingNotices) p.after--;
       if (step) {
         this.display(step.state, step.event);
+        this.showDueNotices();
         const players = step.state.hand?.players.filter(Boolean).length ?? 0;
         if (step.event?.type === 'DEAL_HOLE') this.holdUntil = Date.now() + holeDealMs(players);
         if (step.event?.type === 'REVEAL')
@@ -760,7 +788,9 @@ export class NetTable implements TableController {
     if (this.queueTimer) clearTimeout(this.queueTimer);
     this.queueTimer = null;
     this.queue = [];
+    for (const p of this.pendingNotices) p.after = 0;
     this.display(this.ps.table, null);
+    this.showDueNotices();
   }
 
   /** Put a state on screen. */
