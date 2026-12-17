@@ -15,6 +15,7 @@ import {
   recordHash,
   signEnvelope,
   signRecord,
+  RULES_VERSION,
 } from '../src/index.js';
 
 readyNode();
@@ -134,7 +135,7 @@ export class Harness {
  */
 export async function setup(players: number, table = 'tbl', extra: { readyCheck?: boolean } = {}): Promise<Harness> {
   const h = await Harness.create(table, shuffleApi);
-  await h.send('p0', 'CREATE', { name: 'Test', config: CONFIG, relayPub: h.relay.key.pub, cards: 'mental', ...extra });
+  await h.send('p0', 'CREATE', { name: 'Test', config: CONFIG, relayPub: h.relay.key.pub, cards: 'mental', rules: RULES_VERSION, ...extra });
   for (let i = 0; i < players; i++) await h.send(`p${i}`, 'JOIN', { name: `Player ${i}`, seat: i });
   await h.send('p0', 'START', {});
   return h;

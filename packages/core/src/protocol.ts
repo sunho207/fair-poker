@@ -28,6 +28,14 @@ import type { Action, EngineEvent, HandResult, TableConfig, TableState } from '.
 
 export const PROTOCOL_VERSION = 2;
 
+/**
+ * The game's rules: what each record means for the chips. Bump it whenever that changes. A table is
+ * played under the rules it was created with (CREATE says which), and a browser with other rules
+ * won't play at it: two browsers applying different rules to the same moves could disagree on the
+ * money. Tables made before this existed are rules 0.
+ */
+export const RULES_VERSION = 3;
+
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
 /** Time between the host starting the game and the first shuffle. */
@@ -44,6 +52,8 @@ export interface Bodies {
     readyCheck?: boolean;
     /** Mental poker (M5), the only way cards are dealt. A CREATE without it is ignored. */
     cards: 'mental';
+    /** The rules this table is played under (RULES_VERSION of the browser that made it). */
+    rules?: number;
   };
   /** Take a seat. */
   JOIN: { name: string; seat: number };
@@ -99,6 +109,23 @@ export interface LedgerEntry {
 /** A player's result: what they have (cashed out and in front of them) less what they bought. */
 export function ledgerNet(e: LedgerEntry): number {
   return e.cashed + e.stack - e.bought;
+}
+
+/**
+ * The ledger as it stands if the game stopped now: the bets of a hand still in progress go back to
+ * the players who made them, as when a hand is void. Results and payments come from this, so they
+ * always add up, even mid-hand.
+ */
+export function ledgerNow(ps: ProtocolState): Record<string, LedgerEntry> {
+  const out = structuredClone(ps.ledger);
+  const hand = ps.table.hand;
+  if (hand && handInProgress(ps.table)) {
+    hand.players.forEach((p, seat) => {
+      const pub = ps.pubs[seat];
+      if (p && pub && out[pub]) out[pub].stack += p.committed;
+    });
+  }
+  return out;
 }
 
 /**
@@ -216,6 +243,8 @@ export interface ProtocolState {
   host: string | null;
   /** The relay's key, as the host recorded it at creation. */
   relayPub: string | null;
+  /** The rules the table is played under (0: made before tables said). */
+  rules: number;
   started: boolean;
   nextHandMs: number;
   /**
@@ -286,6 +315,7 @@ export function initialProtocolState(tableId: string): ProtocolState {
     name: '',
     host: null,
     relayPub: null,
+    rules: 0,
     started: false,
     nextHandMs: DEFAULT_NEXT_HAND_MS,
     readyCheck: false,
@@ -422,6 +452,10 @@ export function haltTable(prev: ProtocolState, reason: string): RecordResult {
   ps.halted = reason;
   ps.wait = null;
   ps.mh = null;
+  // The void gave everyone their bets back, and freed the seats of players who were leaving: the
+  // ledger follows the table (and those players are cashed out with what they had).
+  ps.pubs = ps.pubs.map((p, i) => (ps.table.seats[i] ? p : null));
+  updateLedger(prev, ps, steps);
   return { state: ps, outcome: 'APPLY', reason, steps };
 }
 
@@ -508,6 +542,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     if (typeof b.relayPub !== 'string') ignore('no relay key');
     ps.host = env.pub;
     ps.relayPub = b.relayPub;
+    ps.rules = Number.isSafeInteger(b.rules) ? b.rules! : 0;
     ps.name = String(b.name ?? '').slice(0, 40) || 'Poker night';
     const gap = Number(b.nextHandMs);
     ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : DEFAULT_NEXT_HAND_MS;
@@ -527,6 +562,8 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       if (seat !== null) ignore('already seated');
       const b = body as unknown as Bodies['JOIN'];
       if (!Number.isInteger(b.seat) || ps.pubs[b.seat] !== null || ps.table.seats[b.seat]) ignore('seat taken');
+      // One name per player: results and payments are by name, so two "Ben"s would be ambiguous.
+      if (nameTaken(ps, String(b.name ?? ''), env.pub)) ignore('name taken');
       // Resumed table: a player from the record gets their stack back (once).
       const restored = ps.resume?.[env.pub];
       run({ type: 'SIT', seat: b.seat, name: String(b.name ?? ''), ...(restored ? { stack: restored.stack } : {}) });
@@ -644,6 +681,12 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     default:
       ignore('unknown message type');
   }
+}
+
+/** Whether another player (seated now, or in the ledger from earlier) already uses this name. */
+export function nameTaken(ps: ProtocolState, name: string, pub: string | null): boolean {
+  const want = name.trim().toLowerCase();
+  return Object.entries(ps.ledger).some(([k, e]) => k !== pub && e.name.trim().toLowerCase() === want);
 }
 
 /** Most seat moves waiting at once (each new key may ask once). */

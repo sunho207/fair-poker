@@ -9,6 +9,8 @@ import {
   haltTable,
   initialProtocolState,
   ledgerNet,
+  ledgerNow,
+  RULES_VERSION,
   seatOf,
   settle,
 } from './protocol.js';
@@ -172,6 +174,10 @@ export interface VerifyReport {
   results: { name: string; bought: number; ended: number; net: number }[];
   /** Who pays whom to settle up (the same fewest payments the app shows), by name, in cents. */
   settlement: { from: string; to: string; amount: number }[];
+  /** A hand still in progress where the records end: its bets count as returned in the results. */
+  openHand: number | null;
+  /** The relay broke the rules (the report fails), but results up to the halt are given. */
+  halted: boolean;
   /** If the table resumed from another session: receipts that check out, of those included. */
   resume: { valid: number; total: number } | null;
   checks: VerifyChecks;
@@ -198,6 +204,8 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     stacks: [],
     results: [],
     settlement: [],
+    openHand: null,
+    halted: false,
     resume: null,
     checks: { relaySignatures: 0, playerSignatures: 0, handKeys: 0, shuffles: 0, reveals: 0 },
     fingerprint: '',
@@ -250,10 +258,19 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     }
     if (r.kind === 'halted') {
       report.error = `record ${rec?.seq}: ${r.halt.reason}`;
+      // The relay broke the rules here: the hand in progress is void. What was played before it still
+      // stands, so its results are given (the report still fails).
+      report.halted = true;
+      const money = moneyOf(session.ps);
+      if (!money.error) Object.assign(report, money.results);
       return report;
     }
     if (r.kind !== 'applied') {
       report.error = `record ${rec?.seq}: ${r.kind === 'missingBase' ? 'builds on a record not in the session' : r.kind === 'gap' ? 'records missing' : 'duplicate record'}`;
+      return report;
+    }
+    if (rec.seq === 0 && session.ps.host !== null && session.ps.rules !== RULES_VERSION) {
+      report.error = `this game was played under rules version ${session.ps.rules}, and this checker has version ${RULES_VERSION}: check it with verify-cli from the release it was played on`;
       return report;
     }
     report.records++;
@@ -302,37 +319,42 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
   }
   report.fingerprint = session.chain.lastHash;
   report.stacks = ps.table.seats.flatMap((p) => (p ? [{ name: p.name, stack: p.stack }] : []));
-  report.results = Object.values(ps.ledger).map((e) => ({
-    name: e.name,
-    bought: e.bought,
-    ended: e.cashed + e.stack,
-    net: ledgerNet(e),
-  })).sort((a, b) => b.net - a.net);
-  report.settlement = settle(ps.ledger).map((t) => ({
-    from: ps.ledger[t.from]?.name ?? t.from,
-    to: ps.ledger[t.to]?.name ?? t.to,
-    amount: t.amount,
-  }));
-  // Chips only move between players: everything bought in is cashed out, in front of someone, or
-  // in the pot of the hand in progress; and what the ledger says is in front of players is what the
-  // table says. Results and payments are only shown as verified if both hold.
+  const money = moneyOf(ps);
+  if (money.error) {
+    report.error = money.error;
+    return report;
+  }
+  Object.assign(report, money.results);
+  report.ok = true;
+  return report;
+}
+
+/**
+ * Results and payments from a game's state, with a hand still in progress counted as void. Fails
+ * if the chips don't add up: everything bought in is cashed out, in front of someone, or in the pot,
+ * and the ledger agrees with the table.
+ */
+function moneyOf(ps: ProtocolState): { error: string | null; results: Pick<VerifyReport, 'results' | 'settlement' | 'openHand'> } {
+  const now = ledgerNow(ps);
+  const open = ps.table.hand;
+  const results: Pick<VerifyReport, 'results' | 'settlement' | 'openHand'> = {
+    openHand: open && open.phase !== 'COMPLETE' ? open.number : null,
+    results: Object.values(now)
+      .map((e) => ({ name: e.name, bought: e.bought, ended: e.cashed + e.stack, net: ledgerNet(e) }))
+      .sort((a, b) => b.net - a.net),
+    settlement: settle(now).map((t) => ({ from: now[t.from]?.name ?? t.from, to: now[t.to]?.name ?? t.to, amount: t.amount })),
+  };
   const entries = Object.values(ps.ledger);
   const hand = ps.table.hand;
   const inPot = hand && hand.phase !== 'COMPLETE' ? hand.players.reduce((n, p) => n + (p?.committed ?? 0), 0) : 0;
   const bought = entries.reduce((n, e) => n + e.bought, 0);
   const accounted = entries.reduce((n, e) => n + e.cashed + e.stack, 0) + inPot;
-  if (accounted !== bought) {
-    report.error = `the chips don't add up: ${bought} bought in, but ${accounted} cashed out, in front of players or in the pot`;
-    return report;
-  }
+  if (accounted !== bought)
+    return { error: `the chips don't add up: ${bought} bought in, but ${accounted} cashed out, in front of players or in the pot`, results };
   const onTable = ps.table.seats.reduce((n, p) => n + (p?.stack ?? 0), 0);
   const inLedger = entries.reduce((n, e) => n + e.stack, 0);
-  if (onTable !== inLedger) {
-    report.error = `the chips don't add up: ${onTable} on the table, but the ledger has ${inLedger} in front of players`;
-    return report;
-  }
-  report.ok = true;
-  return report;
+  if (onTable !== inLedger) return { error: `the chips don't add up: ${onTable} on the table, but the ledger has ${inLedger} in front of players`, results };
+  return { error: null, results };
 }
 
 function create0(file: SessionFile): Bodies['CREATE'] | undefined {

@@ -17,6 +17,7 @@ import {
   type Wait,
   TimeGuard,
   PROTOCOL_VERSION,
+  RULES_VERSION,
   TableSession,
   type Card,
   b64url,
@@ -32,6 +33,8 @@ import {
   seatOf,
   signEnvelope,
   ledgerNet,
+  ledgerNow,
+  nameTaken,
   settle,
   verifySession,
 } from '@fairpoker/core';
@@ -96,6 +99,11 @@ export interface OnlineInfo {
   moves: { pub: string; seat: number; name: string; mine: boolean; afterHand: boolean }[];
   /** Seats a player on a new device could ask for (everyone's but the host's). */
   movableSeats: number[];
+  /**
+   * The table is played under other rules than this page's, so this page won't play at it: 'page'
+   * if this page is older (reload it), 'table' if the table was made by an older version.
+   */
+  outdated: 'page' | 'table' | null;
 }
 
 export interface CreateTable {
@@ -425,9 +433,13 @@ export class NetTable implements TableController {
     void this.send('REBUY', {});
   }
 
-  takeSeat(seat: number, name: string): void {
-    if (this.mySeat() !== null) return;
-    void this.send('JOIN', { name: name.trim().slice(0, 24), seat });
+  /** Sit down. Returns why not, if the name is already someone else's at this table. */
+  takeSeat(seat: number, name: string): string | null {
+    if (this.mySeat() !== null) return null;
+    const clean = name.trim().slice(0, 24);
+    if (nameTaken(this.ps, clean, this.pub)) return `Someone here is already called ${clean}. If that's you on another device, tap "Already playing on another device?". Otherwise pick another name.`;
+    void this.send('JOIN', { name: clean, seat });
+    return null;
   }
 
   start(): void {
@@ -544,6 +556,7 @@ export class NetTable implements TableController {
                 ...(resume ? { resume } : {}),
                 ...(readyCheck ? { readyCheck: true } : {}),
                 cards: 'mental',
+                rules: RULES_VERSION,
               },
               '',
             );
@@ -582,6 +595,8 @@ export class NetTable implements TableController {
   private async send<T extends MsgType>(type: T, body: Bodies[T], base?: string, hand?: number): Promise<boolean> {
     const signer = this.signer;
     if (!signer || !this.ws || this.ws.readyState !== WebSocket.OPEN || this.halt) return false;
+    // Another version's rules: playing could leave this browser disagreeing with the others on the money.
+    if (this.ps.host !== null && this.ps.rules !== RULES_VERSION) return false;
     const w = this.ps.wait;
     const b = base ?? this.session.chain.lastHash;
     const decision = decisionOf(type, b, body, hand ?? this.ps.table.handNumber);
@@ -745,6 +760,8 @@ export class NetTable implements TableController {
       if (p && !this.online.has(p)) offline.push(seat);
     });
     const freeSeats = ps.pubs.map((p, i) => (p === null && !ps.table.seats[i] ? i : -1)).filter((i) => i >= 0);
+    // Results as if the game stopped now (a hand in progress counts as void), so they always add up.
+    const now = ledgerNow(ps);
     return {
       tableId: this.tableId,
       link: tableLink(this.tableId),
@@ -774,12 +791,12 @@ export class NetTable implements TableController {
       ),
       ending: ps.ending,
       ended: ps.ending && !handInProgress(ps.table),
-      ledger: Object.entries(ps.ledger)
+      ledger: Object.entries(now)
         .map(([pub, e]) => ({ pub, ...e, net: ledgerNet(e), me: pub === this.pub }))
         .sort((a, b) => b.net - a.net),
-      settlement: settle(ps.ledger).map((t) => ({
-        from: ps.ledger[t.from]!.name,
-        to: ps.ledger[t.to]!.name,
+      settlement: settle(now).map((t) => ({
+        from: now[t.from]!.name,
+        to: now[t.to]!.name,
         amount: t.amount,
         fromMe: t.from === this.pub,
         toMe: t.to === this.pub,
@@ -791,6 +808,7 @@ export class NetTable implements TableController {
         afterHand: handInProgress(ps.table) && !!ps.table.hand?.players[m.seat],
       })),
       movableSeats: ps.pubs.map((p, i) => (p && p !== ps.host ? i : -1)).filter((i) => i >= 0),
+      outdated: ps.host === null || ps.rules === RULES_VERSION ? null : ps.rules > RULES_VERSION ? 'page' : 'table',
     };
   }
 

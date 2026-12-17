@@ -13,6 +13,7 @@ import {
   resumeFrom,
   signRecord,
   verifySession,
+  RULES_VERSION,
 } from '../src/index.js';
 import { CONFIG, type Harness, nameOf, setup } from './harness.js';
 import { Mental, backend } from './mental.js';
@@ -206,7 +207,7 @@ describe('record chain (M3)', () => {
     const { Harness } = await import('./harness.js');
     const h2 = await Harness.create('tbl2', backend);
     for (const name of ['p0', 'p1', 'p2']) h2.keys.set(name, h.keys.get(name)!);
-    await h2.send('p0', 'CREATE', { name: 'Again', config: CONFIG, relayPub: h2.relay.key.pub, cards: 'mental', resume });
+    await h2.send('p0', 'CREATE', { name: 'Again', config: CONFIG, relayPub: h2.relay.key.pub, cards: 'mental', rules: RULES_VERSION, resume });
     // They sit in different seats this time; stacks follow the keys.
     await h2.send('p2', 'JOIN', { name: 'Two', seat: 0 });
     await h2.send('p0', 'JOIN', { name: 'Zero', seat: 4 });

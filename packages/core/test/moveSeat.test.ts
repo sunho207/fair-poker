@@ -85,3 +85,15 @@ describe('moving a seat to a new device', () => {
     expect(outcome(await h.send('p1-phone', 'BACK', {}))).toBe('APPLY');
   }, 120_000);
 });
+
+describe('names', () => {
+  it('one name per player: a second "ben" is refused, the same player rejoining is not', async () => {
+    const h = await setup(2);
+    await h.send('ben', 'JOIN', { name: 'Ben', seat: 3 });
+    expect(outcome(await h.send('ben2', 'JOIN', { name: '  BEN ', seat: 4 }))).toMatch(/name taken/);
+    // A name someone used earlier stays theirs after they leave.
+    await h.send('ben', 'LEAVE', {});
+    expect(outcome(await h.send('ben2', 'JOIN', { name: 'ben', seat: 4 }))).toMatch(/name taken/);
+    expect(outcome(await h.send('ben', 'JOIN', { name: 'Ben', seat: 3 }))).toBe('APPLY');
+  });
+});

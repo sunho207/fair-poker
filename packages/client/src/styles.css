@@ -3369,6 +3369,13 @@ input[type='range'] {
 .build-badge code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+.build-badge-version {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+}
 .build-badge-note {
   display: block;
   margin-top: 2px;
@@ -3649,4 +3656,11 @@ li.go-me {
   min-height: 40px;
   flex: 0 1 auto;
   padding-inline: 1em;
+}
+
+.go-note {
+  margin: 0 0 12px;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: var(--muted, rgba(255, 255, 255, 0.7));
 }

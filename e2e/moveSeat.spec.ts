@@ -40,6 +40,10 @@ test('a player on a new device asks for their seat, the host allows it, and they
   await b.context.close();
   const phone = await player(browser, 'Ben');
   await phone.page.goto(link);
+  // Sitting down fresh as "Ben" is refused: that name is taken, and the message points to the seat move.
+  await phone.page.locator('.seat-open').first().click();
+  await expect(phone.page.locator('.toast')).toContainText('already called Ben');
+  expect((await debug(phone.page)).seat).toBeNull();
   await phone.page.getByRole('button', { name: 'Already playing on another device?' }).click();
   await phone.page.getByRole('button', { name: "I'm Ben" }).click();
   await expect(phone.page.locator('.dock')).toContainText("Asked the host to move Ben's seat");

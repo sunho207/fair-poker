@@ -8,6 +8,8 @@ import { useEffect, useState } from 'react';
  */
 export function BuildBadge() {
   const commit = (import.meta.env.VITE_COMMIT as string | undefined) ?? '';
+  const version = (import.meta.env.VITE_APP_VERSION as string | undefined) ?? '';
+  const name = <span className="build-badge-version">Fair Poker {version}</span>;
   const releaseUrl = (import.meta.env.VITE_RELEASE_URL as string | undefined) || '';
   const [hash, setHash] = useState<string | null>(null);
 
@@ -27,7 +29,13 @@ export function BuildBadge() {
   const title =
     'Reported by the code you are running, so it can only inform: a modified copy could show anything. ' +
     'To check this site, run `verify-cli check-deploy` against the release, or build it yourself.';
-  if (!commit) return <div className="build-badge" title={title}>Development build</div>;
+  if (!commit)
+    return (
+      <div className="build-badge" title={title} data-version={version}>
+        {name}
+        Development build
+      </div>
+    );
   const text = (
     <>
       Build <code>{commit.slice(0, 7)}</code>
@@ -35,7 +43,8 @@ export function BuildBadge() {
     </>
   );
   return (
-    <div className="build-badge" title={title} data-commit={commit} data-release={hash ?? ''}>
+    <div className="build-badge" title={title} data-version={version} data-commit={commit} data-release={hash ?? ''}>
+      {name}
       {releaseUrl ? (
         <a href={releaseUrl} target="_blank" rel="noreferrer">
           {text}

@@ -14,6 +14,7 @@ import {
   holePositions,
   eligibleSeats,
   legalActions,
+  RULES_VERSION,
 } from '../src/index.js';
 import { CONFIG, Harness, nameOf } from './harness.js';
 
@@ -28,7 +29,7 @@ export class Mental {
 
   static async setup(players: number, table = 'mtbl', extra: Partial<Bodies['CREATE']> = {}): Promise<Mental> {
     const h = await Harness.create(table, backend);
-    await h.send('p0', 'CREATE', { name: 'Mental', config: CONFIG, relayPub: h.relay.key.pub, cards: 'mental', ...extra });
+    await h.send('p0', 'CREATE', { name: 'Mental', config: CONFIG, relayPub: h.relay.key.pub, cards: 'mental', rules: RULES_VERSION, ...extra });
     for (let i = 0; i < players; i++) await h.send(`p${i}`, 'JOIN', { name: `Player ${i}`, seat: i });
     await h.send('p0', 'START', {});
     return new Mental(h);

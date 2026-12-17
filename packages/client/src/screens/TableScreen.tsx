@@ -277,6 +277,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const [claiming, setClaiming] = useState(false);
   /** The game-over results were closed to look at the table (reopened from the dock). */
   const [resultsClosed, setResultsClosed] = useState(false);
+  /** The table halted: the results up to the halt are open. */
+  const [haltResults, setHaltResults] = useState(false);
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
   const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
   const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
@@ -771,6 +773,30 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         </div>
         {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
 
+        {online?.outdated && (
+          <div className="halt-banner" role="alert">
+            <div>
+              {online.outdated === 'page' ? (
+                <>
+                  <b>This table runs a newer version of Fair Poker.</b> Reload the page to play.
+                </>
+              ) : (
+                <>
+                  <b>This table was made with an older version of Fair Poker.</b> Its rules differ from this page's, so
+                  you can watch but not play. Start a new table, or resume from this table's session file.
+                </>
+              )}
+            </div>
+            {online.outdated === 'page' && (
+              <div className="halt-actions">
+                <button className="chip-btn chip-btn-go" type="button" onClick={() => window.location.reload()}>
+                  Reload
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {online?.isHost && controller.answerMove && online.moves.length > 0 && (
           <div className="move-banner" role="alert">
             {online.moves.map((m) => (
@@ -805,6 +831,9 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               and stacks restored. Export the session to keep playing on a new table from the last finished hand.
             </div>
             <div className="halt-actions">
+              <button className="chip-btn chip-btn-go" type="button" onClick={() => setHaltResults(true)}>
+                Results so far
+              </button>
               <button className="chip-btn" type="button" onClick={() => downloadText(`fair-poker-halt-${online.tableId}.json`, online.halt!.proof)}>
                 Download proof
               </button>
@@ -940,7 +969,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                           document.querySelector<HTMLInputElement>('.join-name')?.focus();
                           return;
                         }
-                        controller.takeSeat?.(seat, who);
+                        const err = controller.takeSeat?.(seat, who);
+                        if (err) {
+                          setError(err);
+                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
+                        }
                       }}
                     >
                       Sit here
@@ -1169,11 +1202,14 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           <HandLog current={state} history={history} receipts={online?.receipts} onClose={() => setHistoryOpen(false)} />
         )}
 
-        {report && !(online?.ended && !resultsClosed) && <VerifyPanel report={report} onClose={() => setReport(null)} />}
+        {report && !(online?.ended && !resultsClosed) && !(online?.halt && haltResults) && (
+          <VerifyPanel report={report} onClose={() => setReport(null)} />
+        )}
 
-        {online?.ended && !resultsClosed && (
+        {online && ((online.ended && !resultsClosed) || (online.halt && haltResults)) && (
           <GameOver
             online={online}
+            halted={!!online.halt && !(online.ended && !resultsClosed)}
             report={report}
             onVerify={() => {
               if (!controller.verify) return;
@@ -1181,7 +1217,10 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               void controller.verify().then(setReport);
             }}
             onExport={controller.exportSession ? () => downloadJson(`fair-poker-${online.tableId}.json`, controller.exportSession!()) : undefined}
-            onClose={() => setResultsClosed(true)}
+            onClose={() => {
+              setResultsClosed(true);
+              setHaltResults(false);
+            }}
             onLeave={onLeave}
           />
         )}
@@ -1555,6 +1594,7 @@ function VerifyPanel({ report, onClose }: { report: VerifyReport | 'running'; on
  */
 function GameOver({
   online,
+  halted,
   report,
   onVerify,
   onExport,
@@ -1562,6 +1602,8 @@ function GameOver({
   onLeave,
 }: {
   online: OnlineInfo;
+  /** Results up to a halt, not the end of the game. */
+  halted?: boolean;
   report: VerifyReport | 'running' | null;
   onVerify: () => void;
   onExport?: () => void;
@@ -1581,14 +1623,20 @@ function GameOver({
   }, [lastSigned]);
   const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `−${fmt(-n)}` : fmt(0));
   return (
-    <div className="game-over-wrap" role="dialog" aria-modal="true" aria-label="Game over">
+    <div className="game-over-wrap" role="dialog" aria-modal="true" aria-label={halted ? 'Results up to the halt' : 'Game over'}>
       <div className="game-over">
         <header>
-          <h2>Game over</h2>
+          <h2>{halted ? 'Results up to the halt' : 'Game over'}</h2>
           <button className="icon-btn" type="button" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </header>
+        {halted && (
+          <p className="go-note">
+            The table stopped, and the hand in progress was void. Settle these results now. A table resumed from this
+            session starts everyone with the stacks below as their buy-in, so it only counts what happens after.
+          </p>
+        )}
 
         <section>
           <h3>Results</h3>

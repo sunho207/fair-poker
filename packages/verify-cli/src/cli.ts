@@ -74,8 +74,33 @@ if (kind === 'fairpoker-halt') {
 // Mental poker sessions: every ownership, shuffle and reveal-token proof is checked with ziffle here.
 readyNode();
 const report = await verifySession(data as SessionFile, shuffleApi);
+// Amounts are whole cents, shown as dollars.
+const usd = (c: number) => `${c < 0 ? '-' : ''}$${(Math.abs(c) / 100).toFixed(2)}`;
+const signedUsd = (c: number) => (c > 0 ? `+${usd(c)}` : usd(c));
+function printMoney(title: string) {
+  console.log('');
+  console.log(title);
+  if (report.openHand !== null)
+    console.log(`  (Hand #${report.openHand} was still in progress: its bets are counted as returned, as if the hand were void.)`);
+  const width = Math.max(6, ...report.results.map((r) => r.name.length));
+  console.log(`  ${'Player'.padEnd(width)}  ${'Bought in'.padStart(10)}  ${'Ended with'.padStart(10)}  ${'Net'.padStart(10)}`);
+  for (const r of report.results) {
+    console.log(`  ${r.name.padEnd(width)}  ${usd(r.bought).padStart(10)}  ${usd(r.ended).padStart(10)}  ${signedUsd(r.net).padStart(10)}`);
+  }
+  console.log('');
+  if (report.settlement.length === 0) console.log('To settle up: everyone is square.');
+  else {
+    console.log('To settle up:');
+    for (const t of report.settlement) console.log(`  ${t.from} pays ${t.to} ${usd(t.amount)}`);
+  }
+}
+
 if (!report.ok) {
   console.log(`✗ FAILED: ${report.error}`);
+  if (report.halted && report.results.length) {
+    console.log('  The relay broke the rules here, so the table stopped and the hand in progress is void.');
+    printMoney('Results up to the halt (what was played before it stands):');
+  }
   process.exit(1);
 }
 console.log(`✓ Session ${report.table} verifies: ${report.records} records, every signature and proof valid, every pot recomputed.`);
@@ -86,19 +111,4 @@ for (const h of report.hands) {
 }
 if (report.ignored) console.log(`  ${report.ignored} records ignored by the rules (stale or out of turn; kept in the log).`);
 for (const f of report.faults) console.log(`  Fault: ${f}`);
-// Amounts are whole cents, shown as dollars.
-const usd = (c: number) => `${c < 0 ? '-' : ''}$${(Math.abs(c) / 100).toFixed(2)}`;
-const signedUsd = (c: number) => (c > 0 ? `+${usd(c)}` : usd(c));
-console.log('');
-console.log('Results, recomputed from the records:');
-const width = Math.max(6, ...report.results.map((r) => r.name.length));
-console.log(`  ${'Player'.padEnd(width)}  ${'Bought in'.padStart(10)}  ${'Ended with'.padStart(10)}  ${'Net'.padStart(10)}`);
-for (const r of report.results) {
-  console.log(`  ${r.name.padEnd(width)}  ${usd(r.bought).padStart(10)}  ${usd(r.ended).padStart(10)}  ${signedUsd(r.net).padStart(10)}`);
-}
-console.log('');
-if (report.settlement.length === 0) console.log('To settle up: everyone is square.');
-else {
-  console.log('To settle up:');
-  for (const t of report.settlement) console.log(`  ${t.from} pays ${t.to} ${usd(t.amount)}`);
-}
+printMoney('Results, recomputed from the records:');

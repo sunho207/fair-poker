@@ -91,7 +91,7 @@ Players sign **envelopes**: `{ v, table, hand, base, seat key, type, body }` plu
 3. **Invalid proof:** a key, shuffle or token whose proof fails is a fault by its sender.
 4. Otherwise the record is applied.
 
-A browser halts the table if a record has a bad relay signature, doesn't link to the one before, has a timestamp earlier than the last or ahead of real time ([above](#time-and-timeouts)), carries an envelope whose player signature fails, or builds on a record it never received that the relay can't produce (or produces in a conflicting version). The halt proof is the relay-signed evidence.
+A browser halts the table if a record has a bad relay signature, doesn't link to the one before, has a timestamp earlier than the last or ahead of real time ([above](#time-and-timeouts)), carries an envelope whose player signature fails, or builds on a record it never received that the relay can't produce (or produces in a conflicting version). The halt proof is the relay-signed evidence. A halt voids the hand in progress and gives everyone their bets back. The halt banner's **Results so far** shows the results and payments up to the halt: what was played before it stands, so settle it.
 
 When a hand ends, every browser computes the same **hand record**: its result, outcome, final stacks and the hash of the previous hand record. Players sign it as a receipt. Receipts never change a result.
 
@@ -122,12 +122,13 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 ## Running a table
 
 - **Create** (lobby): name, seats (2–9), blinds, buy-in, turn timer, and between hands either *deal automatically* or *wait for everyone ready*. The table link is the only access control. **Invite** shows the link and a QR code.
-- **Join:** open the link, enter a name, **Sit here**. The host presses **Start game**. A reload or reconnect returns your seat (it belongs to your browser's seat key).
+- **Join:** open the link, enter a name, **Sit here**. The host presses **Start game**. A reload or reconnect returns your seat (it belongs to your browser's seat key). Each name belongs to one player for the whole game, even after they leave, since results and payments are by name.
 - **New device:** a player back on another device or browser (without their seat key) taps **Already playing on another device?**, then their own name. The host is asked, and only the host can **Allow** it, since anyone with the link could tap a name. The seat, its chips and its buy-ins then belong to the new device's key, and the old key is no longer seated. A seat in the hand in progress moves only after that hand, because the old device holds that hand's keys. The host's own seat can't move.
 - **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**. Once two are ready, the host can **deal without** the rest, who are sat out.
 - **During the game:** sit out and back in, rebuy up to the buy-in when below it, or leave (at the end of the hand).
 - **End game** (host): a hand in progress is played out, then no more are dealt. Every player sees the results (bought in, ended with, net), the fewest payments that settle everyone up, and their own browser's verification of the whole game.
-- **Continue elsewhere:** **Export session** saves the full history. **Resume from a session file** starts a new table from its last hand record: players who sit down with the same browser get their stacks back.
+- **Continue elsewhere:** **Export session** saves the full history. **Resume from a session file** starts a new table from its last hand record: players who sit down with the same browser get their stacks back. Those stacks count as their buy-in at the new table, so its results cover only what's played there. Settle the first table's results (at its end, or **Results so far** at a halt) as well.
+- **Versions:** each table records the rules it's played under (`RULES_VERSION` in `core/src/protocol.ts`, raised whenever what a record means for the chips changes). A page with other rules won't play at that table: an older page is told to reload, and a table made by an older version can be watched but not played.
 
 ## Messages
 
@@ -174,7 +175,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   - that the chips add up: everything bought in is cashed out, in front of a player, or in the pot, and the ledger agrees with the table. If not, the game doesn't verify, and the results aren't shown as checked.
 
   The **game fingerprint** is the hash of the last record, and every honest screen shows the same one. Two sections, closed to begin with, show what was checked (counted, hand by hand) and the keys and the maths: the relay's and every player's public keys, each hand's public keys (the secret keys never leave each player's device), and how cards are locked, shuffled and opened.
-- **Offline:** `verify-cli session.json` does the same checks on an exported session, with the shuffle module in Node, then recomputes the results (bought in, ended with, net) and who pays whom from the records alone. `verify-cli proof.json` checks a halt proof. `verify-cli vectors` checks this machine's shuffle build against the test vectors.
+- **Offline:** `verify-cli session.json` does the same checks on an exported session, with the shuffle module in Node, then recomputes the results (bought in, ended with, net) and who pays whom from the records alone. The game fails if the chips don't add up. If the records end mid-hand, that hand's bets count as returned, as if void. A session that proves the relay broke the rules fails, but still prints the results up to the halt. A game played under other rules is refused: check it with verify-cli from the release it was played on. `verify-cli proof.json` checks a halt proof. `verify-cli vectors` checks this machine's shuffle build against the test vectors.
 - **Test vectors** (`test-vectors/shuffle-v1.json`): from fixed seeds (`SHA-256("fairpoker/test-vectors/v1/" + label)`), three players' keys, three shuffle passes, every reveal token for all 52 positions and the cards they open, plus 17 bad cases that must each be rejected for a stated reason. Node and each browser's crypto worker (Chrome, Firefox and Safari's engine are tested) must reproduce every byte.
 
 ## Releases and deployment
@@ -189,7 +190,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   ```
 
   Scripts, styles, workers and WebAssembly load only from the site itself. Connections go only to the site, the relay and the transcription service.
-- **Build badge:** the lobby and table menu show the commit and release hash. The page reports these about itself, so the badge is informational. The real check is below.
+- **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.0.3*, from the repository's `package.json`), the commit and the release hash. The page reports these about itself, so the badge is informational. The real check is below.
 - **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
 - **Hosting:** the site is served by GitHub Pages and the relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
 

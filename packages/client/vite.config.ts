@@ -1,6 +1,7 @@
 import { type Plugin, defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import basicSsl from '@vitejs/plugin-basic-ssl';
+import { readFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 
 /** This machine's address on the local network, so invite links opened on localhost work on phones. */
@@ -76,6 +77,12 @@ function contentSecurityPolicy(relayUrl: string | undefined): Plugin {
   };
 }
 
+/** The version in the repository's package.json, e.g. "1.0.3". */
+function appVersion(): string {
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string };
+  return pkg.version ?? '';
+}
+
 export default defineConfig(({ mode, command }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
@@ -84,7 +91,11 @@ export default defineConfig(({ mode, command }) => {
     // one-time "not secure" warning for the certificate.
     plugins: [react(), basicSsl(), speechTokenEndpoint(env.ELEVENLABS_API_KEY), contentSecurityPolicy(env.VITE_RELAY_URL)],
     base: './',
-    define: { 'import.meta.env.VITE_LAN_HOST': JSON.stringify(command === 'serve' ? lanAddress() : '') },
+    define: {
+      'import.meta.env.VITE_LAN_HOST': JSON.stringify(command === 'serve' ? lanAddress() : ''),
+      // The release version (the repository's package.json), shown in the build badge.
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion()),
+    },
     build: {
       target: 'es2022',
       // The microphone tap must be a real file: the release's policy allows scripts from the site only,

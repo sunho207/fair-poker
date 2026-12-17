@@ -33,7 +33,8 @@ export interface TableController {
   sitIn(): void;
   rebuy(): void;
   destroy(): void;
-  takeSeat?(seat: number, name: string): void;
+  /** Sit down; returns an error to show (e.g. the name is taken), or null. */
+  takeSeat?(seat: number, name: string): string | null;
   exportSession?(): SessionFile;
   verify?(): Promise<VerifyReport>;
   start?(): void;
