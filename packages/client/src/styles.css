@@ -3376,6 +3376,10 @@ input[type='range'] {
   font-weight: 600;
   color: var(--muted);
 }
+.build-badge-deployed {
+  display: block;
+  margin-top: 2px;
+}
 .build-badge-note {
   display: block;
   margin-top: 2px;
