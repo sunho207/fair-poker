@@ -21,7 +21,7 @@ export function cardWords(c: Card): string {
 
 /** One log entry as a plain sentence, for screen-reader announcements. */
 export function logSentence(state: TableState, e: LogEntry, fmt: Fmt): string {
-  const name = (seat: number) => state.seats[seat]?.name ?? `Seat ${seat + 1}`;
+  const name = (seat: number) => state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`;
   switch (e.t) {
     case 'start':
       return `Hand ${e.hand}. ${name(e.button)} has the button.`;

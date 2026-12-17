@@ -282,6 +282,7 @@ function startHand(s: TableState): void {
   for (const seat of eligible) {
     players[seat] = {
       seat,
+      name: s.seats[seat]!.name,
       startStack: s.seats[seat]!.stack,
       folded: false,
       allIn: false,

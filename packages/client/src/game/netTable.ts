@@ -34,6 +34,7 @@ import {
   signEnvelope,
   ledgerNet,
   ledgerNow,
+  tableNotices,
   nameTaken,
   settle,
   verifySession,
@@ -190,6 +191,16 @@ class SentLog {
   }
 }
 
+/** The history (newest first, the last 50) with this finished hand in it, if it isn't already. */
+function withHand(history: TableSnapshot['history'], state: TableState): TableSnapshot['history'] {
+  const result = state.hand!.result!;
+  if (history.some((h) => h.result.hand === result.hand)) return history;
+  return [{ result, state }, ...history].sort((x, y) => y.result.hand - x.result.hand).slice(0, 50);
+}
+
+/** How long a join, rebuy or leave notice stays up for everyone. */
+const NOTICE_MS = 6000;
+
 /** The decision a message answers, for types where a seat answers once. */
 function decisionOf(type: MsgType, base: string, body: unknown, hand: number): string | null {
   if (type === 'ACT' || type === 'SHUFFLE') return `${type}|${base}`;
@@ -313,6 +324,10 @@ export class NetTable implements TableController {
   /** Mental: duties already done (by wait key), one in progress, and this seat's own hole cards. */
   private dutiesDone = new Set<string>();
   private dutyBusy = false;
+  /** Joins, rebuys, leaves and seat moves, for the hand history and a brief notice. */
+  private notices: NonNullable<TableSnapshot['notices']> = [];
+  private liveNotice: TableSnapshot['notice'] = null;
+  private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   private foldBusy = false;
   private myHole: { hand: number; cards: Card[] } | null = null;
   /** When the shuffle on the felt started (mental: it lasts while keys and passes go round). */
@@ -470,6 +485,7 @@ export class NetTable implements TableController {
     this.destroyed = true;
     window.removeEventListener('beforeunload', this.onUnload);
     clearInterval(this.loop);
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.queueTimer) clearTimeout(this.queueTimer);
     if (this.preTimer) clearTimeout(this.preTimer);
@@ -625,6 +641,7 @@ export class NetTable implements TableController {
 
   /** Check a record and apply it. False if processing should stop (gap or halt). */
   private async ingest(rec: RelayRecord, animate: boolean, arrived?: number): Promise<boolean> {
+    const before = this.ps;
     let r = await this.session.ingest(rec);
     // Seen live: hold the relay's timestamp to this device's clock. A violation halts the table,
     // which voids the hand (and so whatever the early timeout did).
@@ -657,6 +674,13 @@ export class NetTable implements TableController {
     // Records are lower bounds on relay time when they arrive: keep the best estimate.
     this.offset = Math.max(this.offset, rec.ts - Date.now());
     for (const st of r.steps) if (st.event.type === 'TIMEOUT') this.timeouts.push(st.event.seat);
+    // Catching up (a reload, a reconnect): hands that finished meanwhile go straight into the history.
+    if (!animate) {
+      for (const st of r.steps) {
+        if (st.state.hand?.phase === 'COMPLETE' && st.state.hand.result) this.snapshot = { ...this.snapshot, history: withHand(this.snapshot.history, st.state) };
+      }
+    }
+    this.noteChanges(before, animate);
     if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub) console.warn('[table] your message was ignored:', r.reason);
     if (animate) {
       this.enqueue(r.steps);
@@ -664,6 +688,22 @@ export class NetTable implements TableController {
     }
     this.refresh();
     return true;
+  }
+
+  /** Who joined, rebought, is leaving, left or moved in this record: kept for the history, and shown if live. */
+  private noteChanges(before: ProtocolState, live: boolean): void {
+    const found = tableNotices(before, this.ps);
+    if (!found.length) return;
+    const hand = this.ps.table.handNumber;
+    const first = (this.notices.at(-1)?.id ?? 0) + 1;
+    this.notices = [...this.notices, ...found.map((notice, i) => ({ id: first + i, hand, notice }))].slice(-200);
+    if (!live) return;
+    this.liveNotice = { id: first, notices: found };
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.liveNotice = null;
+      this.refresh();
+    }, NOTICE_MS);
   }
 
   /** Ask the relay for a record by hash; null if it has none or doesn't answer in time. */
@@ -730,9 +770,9 @@ export class NetTable implements TableController {
     // The shuffle shows from when the deck is due until it has been shuffled on screen.
     if (!event || event.type === 'DECK_READY') patch.shuffling = false;
     const finished = state.hand?.phase === 'COMPLETE' && before.hand?.phase !== 'COMPLETE';
-    if (finished && state.hand?.result && event) {
-      patch.history = [{ result: state.hand.result, state }, ...this.snapshot.history].slice(0, 50);
-    }
+    // Shown finishing (including a result held back a beat after the river, which comes without an
+    // event, and the jump to the present after catching up): into the history, once.
+    if (finished && state.hand?.result) patch.history = withHand(this.snapshot.history, state);
     const hero = this.mySeat() ?? -1;
     const heroMoved = event && (event.type === 'ACT' || event.type === 'TIMEOUT') && event.seat === hero;
     if (heroMoved || state.hand?.street !== before.hand?.street || state.hand?.number !== before.hand?.number) {
@@ -837,6 +877,8 @@ export class NetTable implements TableController {
       history: this.snapshot.history.map((h) => ({ ...h, state: this.withMine(redact(h.state, hero), hero) })),
       tableName: this.ps.name,
       online: this.info(),
+      notices: this.notices,
+      notice: this.liveNotice,
     };
     for (const l of this.listeners) l();
     this.maybePreAct();

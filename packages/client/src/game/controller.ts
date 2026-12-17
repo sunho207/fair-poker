@@ -1,4 +1,4 @@
-import type { Action, HandResult, SessionFile, TableState, VerifyReport } from '@fairpoker/core';
+import type { Action, HandResult, SessionFile, TableNotice, TableState, VerifyReport } from '@fairpoker/core';
 import type { OnlineInfo } from './netTable';
 
 /** What the table screen talks to: an online mental poker table (`NetTable`). */
@@ -22,6 +22,10 @@ export interface TableSnapshot {
   online?: OnlineInfo | null;
   /** The table's own name. */
   tableName?: string;
+  /** Joins, rebuys, leaves and seat moves so far, oldest first, with the hand number they came during or after. */
+  notices?: { id: number; hand: number; notice: TableNotice }[];
+  /** Ones that just happened, shown to everyone for a few seconds. */
+  notice?: { id: number; notices: TableNotice[] } | null;
 }
 
 export interface TableController {

@@ -27,6 +27,7 @@ import { Chip, ChipStack, breakdown } from '../components/Chips';
 import { HandLog, resultLines } from '../components/HandLog';
 import { Invite, InviteSheet } from '../components/Invite';
 import { BuildBadge } from '../components/BuildBadge';
+import { noticeText } from '../game/noticeText';
 import { Verification } from '../components/Verification';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
@@ -1134,6 +1135,17 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
 
         {/* Your turn fills the controls; every other state sits in the middle of them. */}
         <footer className={`controls ${legal ? '' : 'controls-centred'} ${hurry && legal ? 'controls-hurry' : ''} ${urgent && legal ? 'controls-urgent' : ''}`}>
+          {snap.notice && (
+            // Someone joined, rebought, is leaving, left or moved device: everyone is told. Its own
+            // place, above any other message, so a passing error never hides it.
+            <div
+              className={`toast toast-info toast-notice ${error || (online?.ending && !online.ended) || (heroInHand && heroPlayer?.sittingOut) ? 'toast-stacked' : ''}`}
+              role="status"
+              key={snap.notice.id}
+            >
+              {snap.notice.notices.map((n) => noticeText(n, fmt)).join(' · ')}
+            </div>
+          )}
           {error ? (
             <div className="toast">{error}</div>
           ) : online?.ending && !online.ended ? (
@@ -1199,7 +1211,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         </footer>
 
         {historyOpen && (
-          <HandLog current={state} history={history} receipts={online?.receipts} onClose={() => setHistoryOpen(false)} />
+          <HandLog current={state} history={history} receipts={online?.receipts} notices={snap.notices} onClose={() => setHistoryOpen(false)} />
         )}
 
         {report && !(online?.ended && !resultsClosed) && !(online?.halt && haltResults) && (

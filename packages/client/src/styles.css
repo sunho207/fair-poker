@@ -2043,6 +2043,10 @@ input[type='range'] {
   animation: pop-in 0.2s ease both;
 }
 
+.toast-stacked {
+  top: -84px;
+}
+
 .toast-info {
   background: #1c2b24;
   border-color: #33503f;
@@ -3667,4 +3671,17 @@ li.go-me {
   font-size: 0.86rem;
   line-height: 1.45;
   color: var(--muted, rgba(255, 255, 255, 0.7));
+}
+
+/* Joins, rebuys, leaves and seat moves, between hands in the history. */
+.log-notices {
+  list-style: none;
+  margin: 6px 0;
+  padding: 6px 10px;
+  border-left: 2px solid var(--gold);
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.log-notices li + li {
+  margin-top: 3px;
 }

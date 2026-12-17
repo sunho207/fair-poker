@@ -49,6 +49,8 @@ export type Action =
 
 export interface HandSeat {
   seat: number;
+  /** The player's name when the hand began (their seat may be gone by the time it's shown). */
+  name: string;
   startStack: number;
   folded: boolean;
   allIn: boolean;

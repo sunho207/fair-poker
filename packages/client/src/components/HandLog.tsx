@@ -3,6 +3,7 @@ import {
   type Card,
   type HandResult,
   type LogEntry,
+  type TableNotice,
   type TableState,
   RANKS,
   describe,
@@ -11,6 +12,7 @@ import {
   suitOf,
 } from '@fairpoker/core';
 import { type Fmt, useFmt } from '../format';
+import { noticeText } from '../game/noticeText';
 
 const SUIT_GLYPHS = ['♣', '♦', '♥', '♠'];
 
@@ -30,7 +32,7 @@ function CardText({ cards }: { cards: Card[] }) {
 const STREET_NAMES = { preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' };
 
 function line(state: TableState, entry: LogEntry, board: Card[], chips: Fmt): ReactNode {
-  const name = (seat: number) => <b>{state.seats[seat]?.name ?? `Seat ${seat + 1}`}</b>;
+  const name = (seat: number) => <b>{state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`}</b>;
   switch (entry.t) {
     case 'start':
       return (
@@ -97,7 +99,7 @@ function line(state: TableState, entry: LogEntry, board: Card[], chips: Fmt): Re
 }
 
 export function resultLines(state: TableState, result: HandResult, chips: Fmt): string[] {
-  const nm = (seat: number) => state.seats[seat]?.name ?? `Seat ${seat + 1}`;
+  const nm = (seat: number) => state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`;
   if (result.outcome === 'VOID') return ['Hand void: stacks restored'];
   const lines: string[] = [];
   if (result.outcome === 'FORFEIT') {
@@ -128,12 +130,26 @@ interface Props {
   onClose: () => void;
   /** Online: per hand, how many players signed its record (receipts). */
   receipts?: Record<number, { signed: number; players: number }>;
+  /** Joins, rebuys, leaves and seat moves, with the hand they came during or after. */
+  notices?: { id: number; hand: number; notice: TableNotice }[];
 }
 
-export function HandLog({ current, history, onClose, receipts }: Props) {
+export function HandLog({ current, history, onClose, receipts, notices = [] }: Props) {
   const [open, setOpen] = useState<number | null>(null);
   const fmt = useFmt();
   const live = current.hand && current.hand.phase !== 'COMPLETE' ? current.hand : null;
+  // Newest first, like the hands: each hand's notices go above it (they came during or after it).
+  const noticesFor = (hand: number) => {
+    const list = notices.filter((n) => n.hand === hand).reverse();
+    return list.length ? (
+      <ul className="log-notices" key={`n${hand}`}>
+        {list.map((n) => (
+          <li key={n.id}>{noticeText(n.notice, fmt)}</li>
+        ))}
+      </ul>
+    ) : null;
+  };
+  const shownHands = new Set([...(live ? [live.number] : []), ...history.map((h) => h.result.hand)]);
 
   return (
     <aside className="hand-log" aria-label="Hand history">
@@ -144,6 +160,7 @@ export function HandLog({ current, history, onClose, receipts }: Props) {
         </button>
       </header>
       <div className="hand-log-body">
+        {live && noticesFor(live.number)}
         {live && (
           <section className="log-hand log-hand-live">
             <h3>Hand #{live.number} · In progress</h3>
@@ -154,11 +171,12 @@ export function HandLog({ current, history, onClose, receipts }: Props) {
             </ol>
           </section>
         )}
-        {history.length === 0 && !live && <p className="log-empty">No hands played yet.</p>}
+        {history.length === 0 && !live && notices.length === 0 && <p className="log-empty">No hands played yet.</p>}
         {history.map(({ result, state }) => {
           const hand = state.hand!;
           const expanded = open === result.hand;
-          return (
+          return [
+            noticesFor(result.hand),
             <section className="log-hand" key={result.hand}>
               <button
                 className="log-hand-summary"
@@ -201,9 +219,14 @@ export function HandLog({ current, history, onClose, receipts }: Props) {
                   )}
                 </ol>
               )}
-            </section>
-          );
+            </section>,
+          ];
         })}
+        {/* Before the first hand (joins), or hands older than the history keeps. */}
+        {[...new Set(notices.map((n) => n.hand))]
+          .filter((hand) => !shownHands.has(hand))
+          .sort((a, b) => b - a)
+          .map((hand) => noticesFor(hand))}
       </div>
     </aside>
   );
