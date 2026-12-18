@@ -8,7 +8,7 @@ import { type Browser, type Page, expect, test } from '@playwright/test';
 
 test.use({ channel: 'chrome' });
 
-type Rec = { seq: number; ts: number; env?: { type: string; hand: number; base: string } };
+type Rec = { seq: number; ts: number; env?: { type: string; hand: number; base: string; pub: string } };
 type Debug = { hand: number; phase: string | null; seat: number | null };
 const debug = (page: Page) => page.evaluate(() => (window as unknown as { __fairpoker: { debug(): Debug } }).__fairpoker.debug());
 const records = (page: Page) =>
@@ -16,7 +16,7 @@ const records = (page: Page) =>
     (window as unknown as { __fairpoker: { session: { chain: { records: Rec[] } } } }).__fairpoker.session.chain.records.map((r) => ({
       seq: r.seq,
       ts: r.ts,
-      env: r.env ? { type: r.env.type, hand: r.env.hand, base: r.env.base } : undefined,
+      env: r.env ? { type: r.env.type, hand: r.env.hand, base: r.env.base, pub: r.env.pub } : undefined,
     })),
   ) as Promise<Rec[]>;
 
@@ -62,7 +62,11 @@ async function playTo(pages: Page[], n: number) {
 
 /** For hand `n`: its DEAL record, and every key and pass for it that came before. */
 function dealOf(recs: Rec[], n: number) {
-  const deal = recs.find((r) => r.env?.type === 'DEAL' && r.env.hand === n);
+  const deals = recs.filter((r) => r.env?.type === 'DEAL' && r.env.hand === n);
+  // One dealer sends one DEAL (a second only if the first was stamped a moment too early).
+  expect(new Set(deals.map((d) => d.env!.pub)).size, `hand ${n}: one dealer`).toBe(1);
+  expect(deals.length, `hand ${n}: one DEAL`).toBeLessThanOrEqual(2);
+  const deal = deals[0];
   const keys = recs.filter((r) => r.env?.type === 'HAND_KEY' && r.env.hand === n);
   const passes = recs.filter((r) => r.env?.type === 'SHUFFLE' && r.env.hand === n);
   return { deal, keys, passes };

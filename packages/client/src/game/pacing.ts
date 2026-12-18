@@ -12,7 +12,7 @@ export function speedFactor(): number {
  * prepared (always finishing the cycle in progress), then it flies back. Base times at normal
  * speed; the table waits `shuffleMs()` before dealing, which covers fly-in and one full cycle.
  */
-export const SHUFFLE = { inMs: 420, cycleMs: 2300, outMs: 300 } as const;
+export const SHUFFLE = { inMs: 420, cycleMs: 1600, outMs: 300 } as const;
 
 export function shuffleMs(): number {
   return (SHUFFLE.inMs + SHUFFLE.cycleMs) * speedFactor();

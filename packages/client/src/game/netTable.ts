@@ -203,10 +203,12 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
 }
 
 
-/** DEAL is sent again this often until the hand is dealt. */
+/** A DEAL the table refused as too early is sent again after this long. */
 const DEAL_RETRY_MS = 1000;
-/** A browser whose screen hasn't shown the shuffle by this long after the start time deals anyway. */
+/** The dealer deals by this long after the start time even if its screen hasn't shown the shuffle; the backups start then. */
 const DEAL_ANYWAY_MS = 6000;
+/** Between one backup dealer and the next. */
+const DEAL_BACKUP_MS = 3000;
 
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
@@ -789,6 +791,8 @@ export class NetTable implements TableController {
       }
     }
     if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub) console.warn('[table] your message was ignored:', r.reason);
+    // Our DEAL was stamped a moment before the start time: deal again (any other refusal means it's dealt).
+    if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub && rec.env.type === 'DEAL' && /too early/.test(r.reason ?? '')) this.dealRefused = true;
     if (animate) this.enqueue(r.steps);
     this.noteChanges(before, animate);
     if (animate) this.pump();
@@ -1261,17 +1265,29 @@ export class NetTable implements TableController {
       if (this.dutiesDone.has(duty)) return;
       const now = this.relayNow();
       if (w.kind === 'start' && now >= w.readyAt && next?.mh.order.includes(seat)) {
-        // The deck was built while the result was up: deal once this screen has played the shuffle
-        // (or, should it never get there, a while after the start time).
+        // The deck was built while the result was up: one player deals it, with a single DEAL. That's
+        // the first in the next hand's order who is online (every browser works out the same one),
+        // once its screen has played the shuffle. Should it not have dealt by DEAL_ANYWAY_MS after the
+        // start time (gone, or its screen stuck), the next online player in order deals, and so on,
+        // DEAL_BACKUP_MS apart. Never our hand key here: it is often the very message we sent for
+        // the deck (same hand, same base), and would be ignored as a duplicate.
+        const online = next.mh.order.filter((s) => {
+          const pub = this.ps.pubs[s];
+          return !!pub && (pub === this.pub || this.online.has(pub));
+        });
+        const rank = Math.max(0, online.indexOf(seat));
         const shuffled = this.snapshot.shuffling && !this.queue.length && Date.now() - this.shuffleShownAt >= shuffleMs();
-        if (!shuffled && now < w.readyAt + DEAL_ANYWAY_MS) return;
-        // A deck is being built between hands: deal from it. Never our hand key here: it is often
-        // the very message we sent for that deck (same hand, same base), which would be ignored as a
-        // duplicate if this screen hasn't seen it land yet, and then nobody would deal. A key still
-        // on its way is taken after the deal, as any missing key is.
-        // Sent again each second until the hand is dealt: one stamped a moment before the start time is
-        // ignored as too early, and a repeat is harmless (once dealt, the rest are ignored).
-        if (Date.now() - this.dealSentAt >= DEAL_RETRY_MS && (await this.send('DEAL', {}, w.anchorHash, w.hand))) this.dealSentAt = Date.now();
+        const due = rank === 0 ? shuffled || now >= w.readyAt + DEAL_ANYWAY_MS : now >= w.readyAt + DEAL_ANYWAY_MS + (rank - 1) * DEAL_BACKUP_MS;
+        if (!due) return;
+        // Once per start: sent again only if the table refused it (stamped a moment before the start
+        // time, as the relay's clock can lag under load; see dealRefused).
+        if (this.dealFor === w.anchorHash && !this.dealRefused) return;
+        if (this.dealRefused && Date.now() - this.dealSentAt < DEAL_RETRY_MS) return;
+        if (await this.send('DEAL', {}, w.anchorHash, w.hand)) {
+          this.dealFor = w.anchorHash;
+          this.dealRefused = false;
+          this.dealSentAt = Date.now();
+        }
       } else if ((w.kind === 'start' && now >= w.readyAt && eligibleSeats(this.ps.table).includes(seat)) || (w.kind === 'keys' && w.seats.includes(seat))) {
         const key = await this.handKey(w.hand);
         if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, w.hand)) this.dutiesDone.add(duty);
@@ -1330,8 +1346,10 @@ export class NetTable implements TableController {
     return Date.now() - shown.at >= RESULT_MIN_MS;
   }
 
-  /** When this browser last sent DEAL (it's sent again until the hand is dealt). */
+  /** The start (its anchor) this browser sent DEAL for, when, and whether the table refused it. */
+  private dealFor: string | null = null;
   private dealSentAt = 0;
+  private dealRefused = false;
 
   /** This browser's hand key for `hand` (made once, and kept so a reload can carry on). */
   private async handKey(hand: number): Promise<{ secret: Uint8Array; public: Uint8Array; proof: Uint8Array }> {
