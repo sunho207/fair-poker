@@ -76,7 +76,8 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
 4. **Betting** works as in any no-limit hold'em game.
 5. **The board.** For each street, every player still at the table sends their tokens for the next cards, and the cards open for everyone. A player who folds sends their tokens for every board card still to come at once (`FOLD_SHARES`), so they owe nothing more that hand and can close the app. This gives nothing away: a card still opens only when every player's token for it is in.
-6. **Showdown.** A player shows by sending their own tokens for their hole cards, or mucks. The browser mucks only a hand that can win nothing: in every pot it's in, someone in that same pot has already shown a better hand (a better hand shown by a short all-in decides only the pots that player is in). In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
+6. **Showdown.** In turn (the last to bet or raise first), each player still in shows, by sending their own tokens for their hole cards, or mucks. Each gets **Show** and **Muck** for 3 seconds; if they don't tap, their browser shows a hand that could still win or split a pot (a better hand shown by a short all-in decides only the pots that player is in) and mucks one that can't. A hand that isn't shown can't win. The winner is declared only once every hand is shown or mucked, a beat after the last. In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
+7. **Won without a showdown.** When everyone else folds, the winner may show their cards anyway (`SHOW_CARDS`, their own tokens with proofs, before the next hand starts). They're hidden unless the winner taps **Show cards** within 3 seconds. No chips move.
 
 Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand. After folding, once the board tokens are sent, it doesn't ask.
 
@@ -124,7 +125,7 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 - **Create** (lobby): name, seats (2–9), blinds, buy-in, turn timer, and between hands either *deal automatically* or *wait for everyone ready*. The table link is the only access control. **Invite** shows the link and a QR code.
 - **Join:** open the link, enter a name, **Sit here**. The host presses **Start game**. A reload or reconnect returns your seat (it belongs to your browser's seat key). Each name belongs to one player for the whole game, even after they leave, since results and payments are by name.
 - **New device:** a player back on another device or browser (without their seat key) taps **Already playing on another device?**, then their own name. The host is asked, and only the host can **Allow** it, since anyone with the link could tap a name. The seat, its chips and its buy-ins then belong to the new device's key, and the old key is no longer seated. A seat in the hand in progress moves only after that hand, because the old device holds that hand's keys. The host's own seat can't move.
-- **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**. Once two are ready, the host can **deal without** the rest, who are sat out.
+- **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**. Once two are ready, the host can **deal without** the rest, who are sat out. **Auto ready** (beside the button, and in the table menu) says ready by itself after every hand, once that player's screen has shown the hand to the end; it's kept per table in that browser, and can be turned off at any time.
 - **During the game:** sit out and back in, rebuy up to the buy-in when below it, or leave (at the end of the hand).
 - **Everyone is told** when someone joins, rebuys, will leave after the hand, leaves (and with how much) or moves to a new device: a notice for a few seconds (once that screen has shown everything before it, so it never gives away a hand's result while the cards are still being dealt; notices close together are shown together), and a line between hands in the hand history. Every browser works these out from the same records (`core/src/notices.ts`). The history also keeps the hands that finished while the page was closed, and rebuilds itself after a reload.
 - **End game** (host): a hand in progress is played out, then no more are dealt. Every player sees the results (bought in, ended with, net), the fewest payments that settle everyone up, and their own browser's verification of the whole game.
@@ -143,6 +144,7 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 | `SHARE` | players owing tokens | positions, tokens, DLEQ proofs |
 | `MUCK` | player at showdown | — |
 | `FOLD_SHARES` | player who has folded | tokens and DLEQ proofs for every board card still to come |
+| `SHOW_CARDS` | winner of a hand everyone else folded to | their own tokens and DLEQ proofs for their hole cards |
 | `ACT` | player to act | fold, check, call, bet, raise or all-in, with amount |
 | `SIT_OUT`, `BACK`, `REBUY`, `LEAVE` | seated player | — |
 | `READY` | seated player | the hand number it's ready for |
@@ -191,7 +193,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   ```
 
   Scripts, styles, workers and WebAssembly load only from the site itself. Connections go only to the site, the relay and the transcription service.
-- **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.0.5*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
+- **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.0.6*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
 - **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
 - **Hosting:** the site is served by GitHub Pages and the relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
 

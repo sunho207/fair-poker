@@ -18,3 +18,23 @@ export function riverBeforeResult(before: TableState, after: TableState): TableS
     hand: { ...h, phase: 'SHOWDOWN', toAct: null, result: null, log: h.log.slice(0, street + 1) },
   };
 }
+
+/**
+ * At a showdown the last hand shown (or mucked, or timed out) settles the hand in the same engine
+ * step. So that the winner isn't declared the instant the cards flip, the table first shows that
+ * last show or muck with the result held back, and only after a beat, who won. Returns that
+ * in-between view, or null when the step needs none.
+ */
+export function showBeforeResult(before: TableState, after: TableState): TableState | null {
+  const h = after.hand;
+  const b = before.hand;
+  if (!h || !b || h.phase !== 'COMPLETE' || b.phase !== 'SHOWDOWN' || b.number !== h.number || !h.result) return null;
+  return {
+    ...after,
+    seats: before.seats,
+    hand: { ...h, phase: 'SHOWDOWN', toAct: null, result: null },
+  };
+}
+
+/** The beat between the last cards shown and the winner being declared (normal speed). */
+export const RESULT_BEAT_MS = 1400;

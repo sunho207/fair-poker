@@ -38,8 +38,9 @@ export class Mental {
   get ps() {
     return this.h.ps;
   }
+  /** The hand in progress, or else the one that just finished. */
   get mh(): MentalHand {
-    return this.ps.mh!;
+    return (this.ps.mh ?? this.ps.lastMh)!;
   }
   /** Whoever holds the seat now (p0, p1, … by seat, unless a seat moved to another key). */
   name(seat: number): string {

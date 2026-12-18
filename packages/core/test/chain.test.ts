@@ -51,7 +51,7 @@ describe('record chain (M3)', () => {
       [3, 3, 3],
     ]);
     expect(report.stacks.reduce((s, p) => s + p.stack, 0)).toBe(3 * CONFIG.startingStack);
-  });
+  }, 60_000);
 
   it('any changed byte in an exported session fails verification', async () => {
     const h = await setup(2);

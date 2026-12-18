@@ -26,6 +26,10 @@ export interface TableSnapshot {
   notices?: { id: number; hand: number; notice: TableNotice }[];
   /** Ones that just happened, shown to everyone for a few seconds. */
   notice?: { id: number; notices: TableNotice[] } | null;
+  /** This player's turn to show or muck at a showdown: what happens at `endsAt` (epoch ms) unless they choose. */
+  showdown?: { suggest: 'show' | 'muck'; endsAt: number } | null;
+  /** This player won a hand everyone else folded to: they may show their cards until `endsAt`. */
+  showOffer?: { hand: number; endsAt: number } | null;
 }
 
 export interface TableController {
@@ -46,10 +50,18 @@ export interface TableController {
   /** Ready check tables: ready for the next hand; the host can deal without those who aren't. */
   ready?(): void;
   dealNow?(): void;
+  /** Ready check tables: say ready by itself after every hand (or stop). */
+  setAutoReady?(on: boolean): void;
   /** Host: end the game (a hand in progress is played out first). */
   endGame?(): void;
   /** On a new device: ask the host to move this seat here. */
   moveSeat?(seat: number): void;
   /** Host: allow or refuse a seat move. */
   answerMove?(pub: string, allow: boolean): void;
+  /** At a showdown: show or muck now. */
+  chooseShowdown?(choice: 'show' | 'muck'): void;
+  /** After winning a hand everyone else folded to: show the cards. */
+  showCards?(): void;
+  /** After winning a hand everyone else folded to: don't show (the default). */
+  keepCardsHidden?(): void;
 }

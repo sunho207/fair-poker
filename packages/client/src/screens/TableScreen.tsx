@@ -280,6 +280,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const [resultsClosed, setResultsClosed] = useState(false);
   /** The table halted: the results up to the halt are open. */
   const [haltResults, setHaltResults] = useState(false);
+  /** At a showdown: Muck was tapped on a hand that can still win; asking first. */
+  const [confirmMuck, setConfirmMuck] = useState(false);
+  useEffect(() => {
+    if (!snap.showdown) setConfirmMuck(false);
+  }, [snap.showdown]);
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
   const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
   const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
@@ -609,7 +614,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     if (err) setError(err);
   };
 
-  const headline = result ? resultLines(state, result, fmt) : [];
+  // The table's message says who won what; each winner's net is in their badge.
+  const headline = result ? resultLines(state, result, fmt, false) : [];
 
   /** Online states that replace the usual controls: connecting, picking a seat, waiting to start. */
   const onlineDock = (o: OnlineInfo): ReactNode => {
@@ -695,12 +701,25 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     const heroDealtIn = eligibleSeats(state).includes(hero);
     if (waiting && waiting.length > 0 && heroDealtIn && eligibleSeats(state).length >= 2) {
       const others = waiting.filter((s) => s !== hero).map((s) => state.seats[s]?.name ?? `Seat ${s + 1}`);
+      // Say ready by itself after every hand; on or off from here (and the table menu).
+      const auto = controller.setAutoReady && (
+        <button
+          className={`btn btn-call auto-ready ${o.autoReady ? 'auto-ready-on' : ''}`}
+          type="button"
+          aria-pressed={o.autoReady}
+          onClick={() => controller.setAutoReady!(!o.autoReady)}
+          title={o.autoReady ? 'On: you say ready by yourself after every hand. Tap to turn off.' : 'Say ready by yourself after every hand'}
+        >
+          Auto ready
+        </button>
+      );
       if (waiting.includes(hero))
         return (
           <Dock caption={others.length ? `Ready for the next hand? · Also waiting for ${listNames(others)}` : 'Ready for the next hand?'}>
             <button className="btn btn-raise" type="button" onClick={() => controller.ready?.()}>
               I'm ready
             </button>
+            {auto}
           </Dock>
         );
       return (
@@ -712,6 +731,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           ) : (
             <DockStatus>You're ready · Waiting for {listNames(others)}</DockStatus>
           )}
+          {auto}
         </Dock>
       );
     }
@@ -754,6 +774,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             sitOut={
               heroPlayer
                 ? { out: heroPlayer.sittingOut, toggle: () => (heroPlayer.sittingOut ? controller.sitIn() : controller.sitOut()) }
+                : undefined
+            }
+            autoReady={
+              online?.readyCheck && heroPlayer && controller.setAutoReady
+                ? { on: online.autoReady, toggle: () => controller.setAutoReady!(!online.autoReady) }
                 : undefined
             }
             onHistory={() => setHistoryOpen((o) => !o)}
@@ -934,13 +959,14 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     ))}
                   </div>
                 </div>
-                <div className="center-message">
+                <div className={`center-message ${complete && headline.length > 0 && !portrait ? 'center-message-result' : ''}`}>
                   {shuffling && (
                     <span className="shuffling">
                       Shuffling…
                     </span>
                   )}
-                  {complete && headline.length > 0 && (
+                  {/* On a phone the felt has no room for it: the result goes where the controls are. */}
+                  {complete && headline.length > 0 && !portrait && (
                     <div className={`result-banner ${(result?.net[hero] ?? 0) > 0 ? 'result-hero' : ''}`}>
                       {headline.slice(0, 3).map((l, i) => (
                         <div key={i} className={i === 0 ? 'result-main' : 'result-sub'}>
@@ -1025,6 +1051,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     highlight={highlight}
                     mine={mine}
                     won={won}
+                    net={complete ? (result?.net[seat] ?? 0) : 0}
                     isWinner={isWinner}
                     handLabel={handLabel(hs, seat)}
                     handComplete={complete}
@@ -1162,7 +1189,63 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             )
           )}
           {!(online && onlineDock(online)) && oddsBanner}
-          {online && onlineDock(online) ? (
+          {snap.showdown && controller.chooseShowdown && confirmMuck ? (
+            // Mucking a hand that can still win gives up the pot: asked once. If time runs out, it's shown.
+            <Dock
+              caption={
+                <>
+                  Your hand can still win. Muck anyway? · Showing in <Countdown endsAt={snap.showdown.endsAt} />
+                </>
+              }
+            >
+              <button className="btn btn-fold" type="button" onClick={() => controller.chooseShowdown!('muck')}>
+                Muck anyway
+              </button>
+              <button className="btn btn-raise" type="button" onClick={() => controller.chooseShowdown!('show')}>
+                Show
+              </button>
+            </Dock>
+          ) : snap.showdown && controller.chooseShowdown ? (
+            // Your turn at the showdown: show or muck. The highlighted choice happens if you don't tap.
+            <Dock
+              caption={
+                <>
+                  Your turn to show · {snap.showdown.suggest === 'show' ? 'Showing' : 'Mucking'} in <Countdown endsAt={snap.showdown.endsAt} />
+                </>
+              }
+            >
+              <button
+                className={`btn ${snap.showdown.suggest === 'muck' ? 'btn-raise' : 'btn-call'}`}
+                type="button"
+                onClick={() => (snap.showdown!.suggest === 'show' ? setConfirmMuck(true) : controller.chooseShowdown!('muck'))}
+              >
+                Muck
+              </button>
+              <button
+                className={`btn ${snap.showdown.suggest === 'show' ? 'btn-raise' : 'btn-call'}`}
+                type="button"
+                onClick={() => controller.chooseShowdown!('show')}
+              >
+                Show
+              </button>
+            </Dock>
+          ) : snap.showOffer && controller.showCards ? (
+            // Won with everyone else folded: show your cards if you like (hidden unless you tap).
+            <Dock
+              caption={
+                <>
+                  Everyone folded · Show your cards? Hidden in <Countdown endsAt={snap.showOffer.endsAt} />
+                </>
+              }
+            >
+              <button className="btn btn-raise" type="button" onClick={() => controller.keepCardsHidden!()}>
+                Keep hidden
+              </button>
+              <button className="btn btn-call" type="button" onClick={() => controller.showCards!()}>
+                Show cards
+              </button>
+            </Dock>
+          ) : online && onlineDock(online) ? (
             onlineDock(online)
           ) : legal ? (
             <ActionBar
@@ -1190,6 +1273,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               <button className="btn btn-call" type="button" onClick={() => controller.sitIn()}>
                 Sit back in
               </button>
+            </Dock>
+          ) : portrait && complete && headline.length > 0 && !onlyOneReady ? (
+            <Dock tone="quiet">
+              <div className={`result-banner result-in-dock ${(result?.net[hero] ?? 0) > 0 ? 'result-hero' : ''}`}>
+                {headline.slice(0, 3).map((l, i) => (
+                  <div key={i} className={i === 0 ? 'result-main' : 'result-sub'}>
+                    {l}
+                  </div>
+                ))}
+              </div>
             </Dock>
           ) : (
             <Dock tone="quiet">
@@ -1306,6 +1399,8 @@ interface SettingsProps {
   info?: { name: string; sub: string };
   onInvite?: () => void;
   sitOut?: { out: boolean; toggle: () => void };
+  /** Ready check tables: say ready by itself after every hand. */
+  autoReady?: { on: boolean; toggle: () => void };
   onHistory?: () => void;
   /** Host: end the game for everyone. */
   onEndGame?: () => void;
@@ -1322,7 +1417,7 @@ const SPEEDS: { id: Speed; label: string }[] = [
   { id: 'fast', label: 'Fast' },
 ];
 
-function SettingsMenu({ floating, info, onInvite, sitOut, onHistory, onEndGame, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   const mics = useMicrophones();
   const [open, setOpen] = useState(false);
@@ -1382,6 +1477,7 @@ function SettingsMenu({ floating, info, onInvite, sitOut, onHistory, onEndGame, 
                   <span>Invite friends</span>
                 </button>
               )}
+              {autoReady && toggle('Auto ready', autoReady.on, autoReady.toggle)}
               {sitOut && (
                 <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); sitOut.toggle(); }}>
                   <span>{sitOut.out ? 'Sit back in' : 'Sit out'}</span>
@@ -1564,6 +1660,16 @@ function JoinName() {
       />
     </label>
   );
+}
+
+/** Whole seconds left until `endsAt`, counting down. */
+function Countdown({ endsAt }: { endsAt: number }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 200);
+    return () => clearInterval(t);
+  }, []);
+  return <b>{Math.max(0, Math.ceil((endsAt - now) / 1000))}</b>;
 }
 
 /** "Ben", "Ben and Chloe", "Ben, Chloe and Dev". */

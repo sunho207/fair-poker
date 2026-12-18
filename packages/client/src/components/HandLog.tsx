@@ -98,7 +98,9 @@ function line(state: TableState, entry: LogEntry, board: Card[], chips: Fmt): Re
   }
 }
 
-export function resultLines(state: TableState, result: HandResult, chips: Fmt): string[] {
+/** The hand's result in words. `withNet`: each winner's net for the hand on their last line (the
+ * history; the table shows it in the winner's badge instead). */
+export function resultLines(state: TableState, result: HandResult, chips: Fmt, withNet = true): string[] {
   const nm = (seat: number) => state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`;
   if (result.outcome === 'VOID') return ['Hand void: stacks restored'];
   const lines: string[] = [];
@@ -117,9 +119,9 @@ export function resultLines(state: TableState, result: HandResult, chips: Fmt): 
       lines.push(`${nm(w.seat)} wins ${chips(w.amount)} from ${potName}${how}`);
     }
   });
-  for (const [seat, i] of lastLine) {
+  if (withNet) for (const [seat, i] of lastLine) {
     const net = result.net[seat] ?? 0;
-    lines[i] += ` · net ${net > 0 ? '+' : net < 0 ? '−' : ''}${chips(Math.abs(net))}`;
+    lines[i] += ` · Net: ${net > 0 ? '+' : net < 0 ? '−' : ''}${chips(Math.abs(net))}`;
   }
   return lines;
 }

@@ -40,7 +40,7 @@ import {
   settle,
   verifySession,
 } from '@fairpoker/core';
-import { riverBeforeResult } from './runout';
+import { RESULT_BEAT_MS, riverBeforeResult, showBeforeResult } from './runout';
 import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuffleMs } from './pacing';
 import { seatSigner } from './seatKey';
 import { cryptoWorker } from '../crypto/shuffle';
@@ -101,6 +101,8 @@ export interface OnlineInfo {
   moves: { pub: string; seat: number; name: string; mine: boolean; afterHand: boolean }[];
   /** Seats a player on a new device could ask for (everyone's but the host's). */
   movableSeats: number[];
+  /** Ready check tables: this browser says it's ready by itself after every hand. */
+  autoReady: boolean;
   /**
    * The table is played under other rules than this page's, so this page won't play at it: 'page'
    * if this page is older (reload it), 'table' if the table was made by an older version.
@@ -198,6 +200,9 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
   if (history.some((h) => h.result.hand === result.hand)) return history;
   return [{ result, state }, ...history].sort((x, y) => y.result.hand - x.result.hand).slice(0, 50);
 }
+
+/** How long a player has to tap Show or Muck at a showdown (or Show after winning uncontested) before the default. */
+const SHOWDOWN_CHOICE_MS = 3000;
 
 /** How long a join, rebuy or leave notice stays up for everyone. */
 const NOTICE_MS = 6000;
@@ -315,7 +320,13 @@ export class NetTable implements TableController {
   private enqueue(steps: Step[]): void {
     for (const step of steps) {
       const prev = this.queue.at(-1)?.state ?? this.snapshot.state;
-      const suspense = step.event.type === 'REVEAL' ? riverBeforeResult(prev, step.state) : null;
+      const t = step.event.type;
+      const suspense =
+        t === 'REVEAL'
+          ? riverBeforeResult(prev, step.state)
+          : t === 'SHOW' || t === 'MUCK' || t === 'TIMEOUT'
+            ? showBeforeResult(prev, step.state)
+            : null;
       if (suspense) this.queue.push({ event: step.event, state: suspense }, { event: null, state: step.state });
       else this.queue.push(step);
     }
@@ -346,6 +357,11 @@ export class NetTable implements TableController {
     this.tableId = opts.tableId;
     this.create = opts.create;
     // Mental poker tables check every proof in the crypto worker (clear tables never call it).
+    try {
+      this.autoReady = localStorage.getItem(`fairpoker.autoReady.${opts.tableId}`) === '1';
+    } catch {
+      // Storage unavailable: off.
+    }
     this.verdicts = new StoredVerdicts(opts.tableId);
     this.session = new TableSession(opts.tableId, cryptoWorker(), this.verdicts);
     this.sent = new SentLog(opts.tableId);
@@ -440,6 +456,41 @@ export class NetTable implements TableController {
     void this.send('READY', { hand: this.ps.table.handNumber + 1 });
   }
 
+  /** Ready check tables: say ready by itself after every hand (this table, this browser). */
+  private autoReady = false;
+  /** The hand auto ready last said ready for (once each). */
+  private autoReadyFor = 0;
+
+  setAutoReady(on: boolean): void {
+    this.autoReady = on;
+    try {
+      if (on) localStorage.setItem(`fairpoker.autoReady.${this.tableId}`, '1');
+      else localStorage.removeItem(`fairpoker.autoReady.${this.tableId}`);
+    } catch {
+      // Storage unavailable: on for this page only.
+    }
+    this.maybeAutoReady();
+    this.refresh();
+  }
+
+  /**
+   * Auto ready: between hands at a ready check table, once this screen has shown the last hand to
+   * the end (so the result is seen), say ready for the next one, once.
+   */
+  private maybeAutoReady(): void {
+    const ps = this.ps;
+    const seat = this.mySeat();
+    if (!this.autoReady || this.status !== 'live' || seat === null || this.queue.length) return;
+    if (!ps.readyCheck || !ps.started || ps.ending || ps.table.hand === null || handInProgress(ps.table)) return;
+    const next = ps.table.handNumber + 1;
+    if (this.autoReadyFor === next || !notReady(ps).includes(seat)) return;
+    this.autoReadyFor = next;
+    // Not sent (e.g. reconnecting): try again on the next round.
+    void this.send('READY', { hand: next }).then((sent) => {
+      if (!sent && this.autoReadyFor === next) this.autoReadyFor = 0;
+    });
+  }
+
   /** Ready check, host: deal now, sitting out whoever isn't ready. */
   dealNow(): void {
     void this.send('DEAL_NOW', {});
@@ -487,6 +538,7 @@ export class NetTable implements TableController {
     window.removeEventListener('beforeunload', this.onUnload);
     clearInterval(this.loop);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    if (this.offerTimer) clearTimeout(this.offerTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.queueTimer) clearTimeout(this.queueTimer);
     if (this.preTimer) clearTimeout(this.preTimer);
@@ -675,6 +727,11 @@ export class NetTable implements TableController {
     // Records are lower bounds on relay time when they arrive: keep the best estimate.
     this.offset = Math.max(this.offset, rec.ts - Date.now());
     for (const st of r.steps) if (st.event.type === 'TIMEOUT') this.timeouts.push(st.event.seat);
+    // Cards shown after a hand everyone folded to: into that hand's entry in the history too.
+    if (rec.env?.type === 'SHOW_CARDS' && r.outcome === 'APPLY' && this.ps.table.hand) {
+      const shown = this.ps.table;
+      this.snapshot = { ...this.snapshot, history: this.snapshot.history.map((x) => (x.result.hand === shown.hand!.number ? { ...x, state: shown } : x)) };
+    }
     // Catching up (a reload, a reconnect): hands that finished meanwhile go straight into the history.
     if (!animate) {
       for (const st of r.steps) {
@@ -777,6 +834,10 @@ export class NetTable implements TableController {
         if (step.event?.type === 'REVEAL')
           this.holdUntil =
             Date.now() + (step.state.hand?.runout ? runoutStreetMs(step.event.cards.length) : streetMs(step.event.cards.length));
+        // The last cards of a showdown are on the table: a beat before the winner is declared.
+        const ev = step.event?.type;
+        if ((ev === 'SHOW' || ev === 'MUCK' || ev === 'TIMEOUT') && this.queue[0] && !this.queue[0].event)
+          this.holdUntil = Math.max(this.holdUntil, Date.now() + RESULT_BEAT_MS * speedFactor());
       }
       this.pump();
     };
@@ -802,7 +863,10 @@ export class NetTable implements TableController {
     const finished = state.hand?.phase === 'COMPLETE' && before.hand?.phase !== 'COMPLETE';
     // Shown finishing (including a result held back a beat after the river, which comes without an
     // event, and the jump to the present after catching up): into the history, once.
-    if (finished && state.hand?.result) patch.history = withHand(this.snapshot.history, state);
+    if (finished && state.hand?.result) {
+      patch.history = withHand(this.snapshot.history, state);
+      if (event) this.offerShow(state);
+    }
     const hero = this.mySeat() ?? -1;
     const heroMoved = event && (event.type === 'ACT' || event.type === 'TIMEOUT') && event.seat === hero;
     if (heroMoved || state.hand?.street !== before.hand?.street || state.hand?.number !== before.hand?.number) {
@@ -879,6 +943,7 @@ export class NetTable implements TableController {
       })),
       movableSeats: ps.pubs.map((p, i) => (p && p !== ps.host ? i : -1)).filter((i) => i >= 0),
       outdated: ps.host === null || ps.rules === RULES_VERSION ? null : ps.rules > RULES_VERSION ? 'page' : 'table',
+      autoReady: this.autoReady,
     };
   }
 
@@ -909,6 +974,11 @@ export class NetTable implements TableController {
       online: this.info(),
       notices: this.notices,
       notice: this.liveNotice,
+      showdown:
+        this.pick && !this.pick.done && this.ps.wait?.kind === 'show' && this.ps.wait.key === this.pick.key
+          ? { suggest: this.pick.suggest, endsAt: this.pick.endsAt }
+          : null,
+      showOffer: this.offer && Date.now() < this.offer.endsAt ? this.offer : null,
     };
     for (const l of this.listeners) l();
     this.maybePreAct();
@@ -924,6 +994,7 @@ export class NetTable implements TableController {
   private housekeeping(): void {
     if (this.halt) return;
     this.signReceipts();
+    this.maybeAutoReady();
     const w = this.ps.wait;
     // Waiting on the deck after the pause between hands: the dealer is shuffling.
     const waitingDeck =
@@ -1052,12 +1123,16 @@ export class NetTable implements TableController {
       } else if ((w.kind === 'shares' && w.owed[seat]) || (w.kind === 'show' && w.seat === seat)) {
         if (!mh) return;
         const positions = w.kind === 'shares' ? w.owed[seat]! : w.positions;
+        const resend = this.sent.has(`SHARE|${w.anchorHash}`);
+        // At the showdown, the player shows or mucks: their tap, or after a moment the default.
+        const choice = w.kind === 'show' && !resend ? this.showdownChoice(w.key, seat) : 'show';
+        if (choice === null) return;
         this.dutiesDone.add(duty);
-        if (this.sent.has(`SHARE|${w.anchorHash}`)) {
+        if (resend) {
           await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand); // resends what was signed
           return;
         }
-        if (w.kind === 'show' && !this.wouldShow(seat)) {
+        if (w.kind === 'show' && choice === 'muck') {
           await this.send('MUCK', {}, w.anchorHash, mh.hand);
           return;
         }
@@ -1077,6 +1152,92 @@ export class NetTable implements TableController {
     } finally {
       this.dutyBusy = false;
     }
+  }
+
+  /**
+   * The showdown choice for the wait `key`: 'show' or 'muck' once decided (the player's tap, or the
+   * default once SHOWDOWN_CHOICE_MS have passed), null while still deciding. The clock starts when
+   * this screen has caught up (so the buttons have been up the whole time). In an all-in runout the
+   * hands are turned up anyway: no choice.
+   */
+  private showdownChoice(key: string, seat: number): 'show' | 'muck' | null {
+    if (this.ps.table.hand?.runout) return 'show';
+    if (this.queue.length) return null;
+    const suggest = this.wouldShow(seat) ? 'show' : 'muck';
+    if (this.pick?.key !== key) {
+      this.pick = { key, choice: null, suggest, endsAt: Date.now() + SHOWDOWN_CHOICE_MS };
+      this.refresh();
+      return null;
+    }
+    const decided = this.pick.choice ?? (Date.now() >= this.pick.endsAt ? this.pick.suggest : null);
+    if (decided && !this.pick.done) {
+      this.pick.done = true;
+      this.refresh();
+    }
+    return decided;
+  }
+
+  /** The showdown choice in progress (if it's this player's turn to show or muck). */
+  private pick: { key: string; choice: 'show' | 'muck' | null; suggest: 'show' | 'muck'; endsAt: number; done?: boolean } | null = null;
+
+  /** Won without a showdown (everyone else folded): the winner may show, briefly; by default they don't. */
+  private offer: { hand: number; endsAt: number } | null = null;
+  private offerTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private offerShow(state: TableState): void {
+    const seat = this.mySeat();
+    const h = state.hand!;
+    const hs = seat === null ? null : h.players[seat];
+    if (!hs || hs.folded || hs.shown || h.result?.outcome !== 'NORMAL') return;
+    if (h.players.some((p) => p && p.seat !== seat && !p.folded)) return;
+    // The cards can be opened only until the next hand starts.
+    if (this.ps.mh || this.ps.lastMh?.hand !== h.number) return;
+    this.offer = { hand: h.number, endsAt: Date.now() + SHOWDOWN_CHOICE_MS };
+    if (this.offerTimer) clearTimeout(this.offerTimer);
+    this.offerTimer = setTimeout(() => this.keepCardsHidden(), SHOWDOWN_CHOICE_MS);
+  }
+
+  /** Show the cards of a hand everyone else folded to. */
+  showCards(): void {
+    const offer = this.offer;
+    const seat = this.mySeat();
+    const mh = this.ps.lastMh;
+    this.keepCardsHidden();
+    if (!offer || seat === null || this.ps.mh || mh?.hand !== offer.hand) return;
+    void (async () => {
+      try {
+        const key = loadHandKey(this.tableId, offer.hand);
+        const player = mh.keys.findIndex((k) => k.seat === seat);
+        if (!key || player < 0) return;
+        // Still the last hand's verified state (no new hand has started): its handle.
+        const h = await this.session.crypto!.handle(offer.hand);
+        const cw = cryptoWorker();
+        const tokens = [];
+        for (const position of holePositions(mh.order, seat)) {
+          const t = await cw.revealToken(h, position, key.secret, player);
+          tokens.push({ position, token: b64url(t.token), proof: b64url(t.proof) });
+        }
+        await this.send('SHOW_CARDS', { tokens }, undefined, offer.hand);
+      } catch (e) {
+        console.warn('[table] showing cards failed:', e);
+      }
+    })();
+  }
+
+  /** Don't show (or the moment passed). */
+  keepCardsHidden(): void {
+    if (this.offerTimer) clearTimeout(this.offerTimer);
+    this.offerTimer = null;
+    if (!this.offer) return;
+    this.offer = null;
+    this.refresh();
+  }
+
+  /** The player taps Show or Muck at their turn in a showdown. */
+  chooseShowdown(choice: 'show' | 'muck'): void {
+    if (!this.pick || this.pick.done) return;
+    this.pick.choice = choice;
+    void this.mentalDuties();
   }
 
   /**

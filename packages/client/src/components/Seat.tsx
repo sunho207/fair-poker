@@ -17,6 +17,8 @@ export interface SeatProps {
   turnMs: number;
   /** Cards to show face up (hero's own, or shown at showdown), else null. */
   visibleCards: Card[] | null;
+  /** The winner's net for the hand (won less put in), shown in their badge. */
+  net: number;
   /** Winning cards to highlight at showdown. */
   highlight: Set<Card>;
   /** Cards making the hero's current hand (subtle highlight). */
@@ -102,7 +104,10 @@ export function Seat(props: SeatProps) {
     props.offline ? 'seat-offline' : '',
   ].join(' ');
 
-  const cardSize = isHero ? 'lg' : 'sm';
+  // An opponent's cards face up (shown at the showdown, or turned up for an all-in): larger, and
+  // clear of the name plate, so they can be read at a glance.
+  const open = !isHero && !!visibleCards?.some((c) => c !== null) && !folded;
+  const cardSize = isHero ? 'lg' : open ? 'md' : 'sm';
   const dealStyle = {
     '--fx': `${props.dealFrom.x}px`,
     '--fy': `${props.dealFrom.y}px`,
@@ -115,7 +120,7 @@ export function Seat(props: SeatProps) {
 
   return (
     <div className={classes} style={{ left: `${props.x}%`, top: `${props.y}%` }} data-seat={props.seat}>
-      <div className="seat-cards" style={dealStyle}>
+      <div className={`seat-cards ${open ? 'seat-cards-open' : ''}`} style={dealStyle}>
         {showCards &&
           (visibleCards ?? [null, null]).map((c, i) => (
             // Keyed by position, so a face-down card turns over in place at showdown.
@@ -156,7 +161,13 @@ export function Seat(props: SeatProps) {
             {hs?.allIn && !props.handComplete ? <span className="allin-tag">All-in</span> : fmt(stack)}
           </div>
         </div>
-        {props.handComplete && won > 0 && <div className="won-badge">+{fmt(won)}</div>}
+        {/* Only for a gain: a split pot can leave a winner down on the hand. */}
+        {props.handComplete && won > 0 && props.net > 0 && (
+          <div className="won-badge">
+            Net: {props.net > 0 ? '+' : props.net < 0 ? '−' : ''}
+            {fmt(Math.abs(props.net))}
+          </div>
+        )}
         {pileAmount > 0 && <ChipPile chips={pile} seed={seed} compact={props.compact} className="seat-chips" />}
       </div>
 

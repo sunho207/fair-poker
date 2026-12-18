@@ -76,6 +76,12 @@ export interface Bodies {
    * every player's token for it is in.
    */
   FOLD_SHARES: { tokens: { position: number; token: string; proof: string }[] };
+  /**
+   * Mental, the hand just won without a showdown (everyone else folded): the winner chooses to show
+   * their cards, with their own tokens (and proofs) for them. Changes no chips; only before the next
+   * hand's keys.
+   */
+  SHOW_CARDS: { tokens: { position: number; token: string; proof: string }[] };
   ACT: { action: Action };
   SIT_OUT: Record<string, never>;
   BACK: Record<string, never>;
@@ -256,6 +262,8 @@ export interface ProtocolState {
   ready: string[];
   /** Mental: the current hand's keys, passes and shares. */
   mh: MentalHand | null;
+  /** Mental: the last finished hand's, until the next one starts (for a winner who shows after it). */
+  lastMh: MentalHand | null;
   table: TableState;
   /** Sender key per seat. */
   pubs: (string | null)[];
@@ -321,6 +329,7 @@ export function initialProtocolState(tableId: string): ProtocolState {
     readyCheck: false,
     ready: [],
     mh: null,
+    lastMh: null,
     table: createTable(EMPTY_CONFIG),
     pubs: [],
     wait: null,
@@ -469,6 +478,7 @@ function decisionKey(env: SignedEnvelope | Envelope): string | null {
       return `${env.type}|${env.pub}|${(env.body as Bodies['SIGN_HAND']).hand}`;
     case 'HAND_KEY':
       return `${env.type}|${env.pub}|${env.hand}`;
+    // SHOW_CARDS isn't one either: nothing is at stake after the hand, and once shown, another is ignored.
     // FOLD_SHARES isn't a decision: a seat's token for a card is always the same, every one is
     // proven, and once sent nothing more is owed (a second message is ignored).
     // A showdown share and a muck answer the same decision.
@@ -644,6 +654,8 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       return mentalShare(ps, env, seat, run, crypto);
     case 'FOLD_SHARES':
       return mentalFoldShares(ps, env, seat, run, crypto);
+    case 'SHOW_CARDS':
+      return mentalShowCards(ps, env, seat, crypto);
     case 'MUCK': {
       const w = ps.wait;
       if (w?.kind !== 'show' || w.seat !== seat || env.base !== w.anchorHash) ignore('not your turn to show');
@@ -841,7 +853,10 @@ function advance(ps: ProtocolState, steps: Step[]): void {
   // Players who left are gone once their hand ends.
   ps.pubs = ps.pubs.map((p, i) => (ps.table.seats[i] ? p : null));
   ps.moves = ps.moves.filter((m) => ps.pubs[m.seat]);
-  if (!handInProgress(ps.table)) ps.mh = null;
+  if (!handInProgress(ps.table) && ps.mh) {
+    ps.lastMh = ps.mh;
+    ps.mh = null;
+  }
 }
 
 /** Recompute what the table waits for; a new decision starts its clock at this record. */
@@ -1069,6 +1084,37 @@ export function streetsStillOwed(t: TableState, mh: MentalHand, seat: number): (
   const board = t.hand?.board.length ?? 0;
   const need = { flop: 3, turn: 4, river: 5 } as const;
   return (['flop', 'turn', 'river'] as const).filter((st) => board < need[st] && !(mh.shared[st] ?? []).includes(seat));
+}
+
+/**
+ * The winner of a hand everyone else folded to shows their cards anyway. Only for that hand, before
+ * the next one's keys (the cards' verified state is still the last hand's then). Display only: the
+ * cards go into the finished hand's record of what was shown.
+ */
+function mentalShowCards(ps: ProtocolState, env: Envelope, seat: number | null, crypto: Crypto): void {
+  if (seat === null) ignore('not seated');
+  const mh = ps.lastMh;
+  const hand = ps.table.hand;
+  if (ps.mh || !mh || !hand || hand.phase !== 'COMPLETE' || hand.number !== mh.hand || env.hand !== mh.hand) ignore('too late to show');
+  const hs = hand.players[seat];
+  if (!hs || hs.folded || hs.shown || hs.mucked) ignore('nothing to show');
+  if (hand.result?.outcome !== 'NORMAL') ignore('nothing to show');
+  // Won without a showdown: everyone else dealt in folded.
+  if (hand.players.some((p) => p && p.seat !== seat && !p.folded)) ignore('only after everyone else folded');
+  const positions = holePositions(mh.order, seat);
+  const tokens = (env.body as Bodies['SHOW_CARDS'])?.tokens;
+  if (!Array.isArray(tokens) || tokens.length !== positions.length) ignore('wrong number of shares');
+  const sorted = [...tokens].sort((a, b) => a.position - b.position);
+  if (sorted.some((t, i) => t.position !== positions[i] || !isB64(t.token, 100) || !isB64(t.proof, 300))) ignore('shares for the wrong positions');
+  const player = playerIndex(mh, seat);
+  const checks = crypto.checkAll(
+    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, position: t.position, player, token: t.token, proof: t.proof })),
+  );
+  // A bad proof after the hand: nothing is at stake, so it's simply not shown.
+  if (checks.some((v) => !v.ok)) ignore('bad share');
+  const cards = openCards(mh, positions, crypto);
+  hs.shown = cards;
+  hand.log.push({ t: 'show', seat, cards });
 }
 
 /** A folded seat sends its tokens for the rest of the board now, and owes nothing more this hand. */
