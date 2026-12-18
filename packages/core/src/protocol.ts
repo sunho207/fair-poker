@@ -1049,6 +1049,8 @@ function mentalKey(ps: ProtocolState, env: Envelope, seat: number | null, run: (
     if (!next.mh.order.includes(seat)) ignore('not in the next hand');
     if (next.mh.keys.some((k) => k.seat === seat)) ignore('already sent');
     return addKey(next.mh, seat, b, crypto);
+  } else if (next && env.hand === next.mh.hand) {
+    ignore('for a deck that was replaced');
   } else if (w?.kind === 'start' && env.hand === w.hand) {
     ignore('too early for the next hand');
   } else if (w?.kind !== 'keys' || env.hand !== w.hand || !w.seats.includes(seat)) {

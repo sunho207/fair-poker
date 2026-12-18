@@ -203,6 +203,9 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
 }
 
 
+/** DEAL is sent again this often until the hand is dealt. */
+const DEAL_RETRY_MS = 1000;
+
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
 
@@ -1265,7 +1268,9 @@ export class NetTable implements TableController {
         // the very message we sent for that deck (same hand, same base), which would be ignored as a
         // duplicate if this screen hasn't seen it land yet, and then nobody would deal. A key still
         // on its way is taken after the deal, as any missing key is.
-        if (await this.send('DEAL', {}, w.anchorHash, w.hand)) this.dutiesDone.add(duty);
+        // Sent again each second until the hand is dealt: one stamped a moment before the start time is
+        // ignored as too early, and a repeat is harmless (once dealt, the rest are ignored).
+        if (Date.now() - this.dealSentAt >= DEAL_RETRY_MS && (await this.send('DEAL', {}, w.anchorHash, w.hand))) this.dealSentAt = Date.now();
       } else if ((w.kind === 'start' && now >= w.readyAt && eligibleSeats(this.ps.table).includes(seat)) || (w.kind === 'keys' && w.seats.includes(seat))) {
         const key = await this.handKey(w.hand);
         if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, w.hand)) this.dutiesDone.add(duty);
@@ -1311,6 +1316,9 @@ export class NetTable implements TableController {
       this.dutyBusy = false;
     }
   }
+
+  /** When this browser last sent DEAL (it's sent again until the hand is dealt). */
+  private dealSentAt = 0;
 
   /** This browser's hand key for `hand` (made once, and kept so a reload can carry on). */
   private async handKey(hand: number): Promise<{ secret: Uint8Array; public: Uint8Array; proof: Uint8Array }> {
