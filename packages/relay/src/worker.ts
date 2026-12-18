@@ -23,6 +23,10 @@ import { RATE_LIMIT, type RecordStore, RelayCore, type RelayFrame, TABLE_ID, arc
  * (friday-night/000000123.json); once it has been quiet for 10 minutes, and before an idle table
  * is forgotten, the whole file is built from storage and the parts are removed. Nothing reads the
  * archive back: it is the owner's private copy, seen in the Cloudflare dashboard.
+ *
+ * Practice games aren't archived: while the host has practice mode on (their PRACTICE message), no
+ * part is written and whatever was already saved for the table is removed. Turned off again, the
+ * whole session is archived as usual.
  */
 
 export interface Env {
@@ -244,9 +248,12 @@ export class TableRoom extends DurableObject<Env> {
     const quiet = Number(this.env.ARCHIVE_QUIET_MS) || ASSEMBLE_MS;
     let assembled = true;
     try {
-      await this.archiveParts(core);
-      if (now >= last + quiet) await this.assemble(core);
-      else assembled = false;
+      if (await this.ctx.storage.get<boolean>('practice')) await this.forgetArchive(core);
+      else {
+        await this.archiveParts(core);
+        if (now >= last + quiet) await this.assemble(core);
+        else assembled = false;
+      }
     } catch (e) {
       console.error('archive failed', core.tableId, e);
       await this.ctx.storage.setAlarm(now + ARCHIVE_RETRY_MS);
@@ -280,6 +287,23 @@ export class TableRoom extends DurableObject<Env> {
     }
     await this.ctx.storage.put('archiveBase', base);
     return base;
+  }
+
+  /** A practice game: remove whatever the archive has of this table, and start again from nothing. */
+  private async forgetArchive(core: RelayCore): Promise<void> {
+    const bucket = this.env.ARCHIVE;
+    const base = await this.ctx.storage.get<string>('archiveBase');
+    if (!bucket || !base) return;
+    let cursor: string | undefined;
+    do {
+      const listed = await bucket.list({ prefix: `${base}/`, limit: 1000, include: ['customMetadata'], cursor });
+      const ours = listed.objects.filter((o) => o.customMetadata?.table === core.tableId).map((o) => o.key);
+      if (ours.length) await bucket.delete(ours);
+      cursor = listed.truncated ? listed.cursor : undefined;
+    } while (cursor);
+    const whole = await bucket.head(`${base}.json`);
+    if (whole?.customMetadata?.table === core.tableId) await bucket.delete(`${base}.json`);
+    await this.ctx.storage.delete(['archived', 'assembled']);
   }
 
   /** The records not archived yet, as one part file (<base>/<first seq>.json). */
@@ -359,6 +383,12 @@ export class TableRoom extends DurableObject<Env> {
 
   /** The record is stored (RelayCore did that); send it to everyone (the sender included). */
   private async commit(rec: RelayRecord): Promise<void> {
+    // The host's practice switch decides whether the archive keeps this table (see alarm).
+    if (rec.kind === 'env' && rec.env?.type === 'CREATE' && !(await this.ctx.storage.get<string>('host'))) await this.ctx.storage.put('host', rec.env.pub);
+    if (rec.kind === 'env' && rec.env?.type === 'PRACTICE') {
+      const on = (rec.env.body as { on?: unknown } | null)?.on;
+      if (typeof on === 'boolean' && rec.env.pub === (await this.ctx.storage.get<string>('host'))) await this.ctx.storage.put('practice', on);
+    }
     // Archive within a minute; an alarm already due sooner (an earlier change) stays as it is.
     const soon = Date.now() + (this.env.ARCHIVE ? ARCHIVE_MS : IDLE_MS);
     const due = await this.ctx.storage.getAlarm();

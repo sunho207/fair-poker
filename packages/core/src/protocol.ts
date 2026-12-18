@@ -110,6 +110,11 @@ export interface Bodies {
    * hands. Any seat that would be dealt in may send it; the first one deals.
    */
   DEAL: Record<string, never>;
+  /**
+   * Host only: a practice game (or not). The relay doesn't keep a practice game in its archive. Changes
+   * nothing about the play.
+   */
+  PRACTICE: { on: boolean };
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
   END: Record<string, never>;
   /** Not seated: this is the player at `seat`, on a new device. The host must allow it. */
@@ -301,6 +306,8 @@ export interface ProtocolState {
   lastMh: MentalHand | null;
   /** Rules 6: the next hand's deck, being built between hands; null when none is. */
   next: NextDeck | null;
+  /** The host made this a practice game: the relay doesn't archive it. */
+  practice: boolean;
   table: TableState;
   /** Sender key per seat. */
   pubs: (string | null)[];
@@ -368,6 +375,7 @@ export function initialProtocolState(tableId: string): ProtocolState {
     mh: null,
     lastMh: null,
     next: null,
+    practice: false,
     table: createTable(EMPTY_CONFIG),
     pubs: [],
     wait: null,
@@ -662,6 +670,14 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       run({ type: 'REBUY', seat });
       const entry = ps.ledger[env.pub];
       if (entry) entry.bought += ps.table.seats[seat]!.stack - before;
+      return;
+    }
+    case 'PRACTICE': {
+      if (env.pub !== ps.host) ignore('only the host can change practice mode');
+      const on = (body as unknown as Bodies['PRACTICE']).on;
+      if (typeof on !== 'boolean') ignore('malformed');
+      if (on === ps.practice) ignore(on ? 'already practice' : 'already not practice');
+      ps.practice = on;
       return;
     }
     case 'SET_BLINDS': {

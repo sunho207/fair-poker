@@ -4003,3 +4003,88 @@ li.go-me {
     opacity: 0;
   }
 }
+
+/* Practice mode: a label by the table menu, and the host's switch in it. */
+.practice-tag {
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 199, 255, 0.5);
+  color: #9ad8ff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.settings-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+/* Practice tables: the first-time tour, one card at a time. */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.tour-card {
+  width: min(380px, 100%);
+  padding: 16px 18px 18px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.tour-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.tour-skip {
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 4px 0 4px 8px;
+}
+.tour-skip:hover {
+  color: var(--text);
+}
+.tour-card h2 {
+  margin: 8px 0 6px;
+  font-size: 1.15rem;
+}
+.tour-card p {
+  margin: 0;
+  line-height: 1.45;
+  color: var(--text);
+}
+.tour-dots {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  margin: 14px 0 12px;
+}
+.tour-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line);
+}
+.tour-dots span.on {
+  background: var(--gold);
+}
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

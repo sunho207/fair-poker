@@ -32,6 +32,7 @@ import { potChips, sweptBets } from '../game/potChips';
 import { Verification } from '../components/Verification';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
+import { PracticeTour, resetTour, tourDone } from '../components/PracticeTour';
 import { ShuffleShow } from '../components/Shuffle';
 import { FmtContext, makeFmt, money, moneyInput, parseMoney, useFmt } from '../format';
 import { RUNOUT, burnMs, dealCardMs, speedFactor } from '../game/pacing';
@@ -277,6 +278,13 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
   const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
   const [inviteOpen, setInviteOpen] = useState(false);
+  // Practice tables: a short tour, the first time (until skipped or done on this device).
+  const [tourOpen, setTourOpen] = useState(false);
+  const practice = !!online?.practice;
+  useEffect(() => {
+    if (practice && online?.status === 'live' && !tourDone()) setTourOpen(true);
+    if (!practice) setTourOpen(false);
+  }, [practice, online?.status]);
   /** Not seated: picking your own seat, to move it to this device. */
   const [claiming, setClaiming] = useState(false);
   /** The game-over results were closed to look at the table (reopened from the dock). */
@@ -866,9 +874,14 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           {online && online.status === 'reconnecting' && (
             <span className="net-status">Reconnecting…</span>
           )}
+          {practice && (
+            <span className="practice-tag" title="A practice game: it isn't saved to the archive">
+              Practice
+            </span>
+          )}
           <SettingsMenu
             floating
-            info={{ name, sub: blindsLine }}
+            info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
             onInvite={online ? () => setInviteOpen(true) : undefined}
             sitOut={
               heroPlayer
@@ -902,6 +915,19 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                   }
                 : undefined
             }
+            practice={
+              online && (online.isHost || practice)
+                ? { on: practice, toggle: online.isHost && controller.setPractice ? () => controller.setPractice!(!practice) : undefined }
+                : undefined
+            }
+            onTour={
+              practice
+                ? () => {
+                    resetTour();
+                    setTourOpen(true);
+                  }
+                : undefined
+            }
             onExport={controller.exportSession ? () => downloadJson(`fair-poker-${online?.tableId ?? 'session'}.json`, controller.exportSession!()) : undefined}
             onVerify={
               controller.verify
@@ -917,6 +943,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           />
         </div>
         {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
+        {tourOpen && <PracticeTour onClose={() => setTourOpen(false)} />}
 
         {online?.outdated && (
           <div className="halt-banner" role="alert">
@@ -1551,6 +1578,10 @@ interface SettingsProps {
   dealNow?: { sitsOut: string[]; possible: boolean; deal: () => void };
   /** Host: the blinds now, any change waiting for the next hand, and setting them. */
   blinds?: { sb: number; bb: number; next: { sb: number; bb: number } | null; set: (sb: number, bb: number) => void };
+  /** Practice mode: whether it's on, and (host) the switch. */
+  practice?: { on: boolean; toggle?: () => void };
+  /** Practice tables: show the tour again. */
+  onTour?: () => void;
   online: boolean;
   onExport?: () => void;
   onVerify?: () => void;
@@ -1638,7 +1669,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   const [editBlinds, setEditBlinds] = useState(false);
   const mics = useMicrophones();
@@ -1804,6 +1835,19 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
                 </small>
               </button>
             ))}
+          {practice?.toggle && (
+            <button className="settings-item settings-item-stack" role="menuitemcheckbox" aria-checked={practice.on} type="button" onClick={practice.toggle}>
+              <span className="settings-item-row">
+                Practice mode <span className="switch" aria-hidden />
+              </span>
+              <small>{practice.on ? "This game isn't saved to the archive" : 'Turn on for a game that isn’t saved'}</small>
+            </button>
+          )}
+          {onTour && (
+            <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onTour(); }}>
+              <span>Show tutorial</span>
+            </button>
+          )}
           {dealNow && (
             <button
               className="settings-item settings-item-stack"

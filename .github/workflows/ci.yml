@@ -49,7 +49,7 @@ jobs:
           - group: six browsers
             args: e2e/online.spec.ts --grep "six browsers"
           - group: disconnects
-            args: e2e/disconnect.spec.ts e2e/moveSeat.spec.ts
+            args: e2e/disconnect.spec.ts e2e/moveSeat.spec.ts e2e/practice.spec.ts
           - group: reloads and archive
             args: e2e/checkpoint.spec.ts e2e/archive.spec.ts e2e/autoReady.spec.ts e2e/release.spec.ts
           - group: table and crypto
