@@ -7,7 +7,7 @@ import { type Browser, type Page, expect, test } from '@playwright/test';
 
 test.use({ channel: 'chrome' });
 
-type Debug = { hand: number; phase: string | null; seat: number | null; toAct: number | null; queue: number; stacks: (number | null)[] };
+type Debug = { status: string; hand: number; phase: string | null; seat: number | null; toAct: number | null; queue: number; stacks: (number | null)[] };
 const debug = (page: Page) => page.evaluate(() => (window as unknown as { __fairpoker: { debug(): Debug } }).__fairpoker.debug());
 
 async function player(browser: Browser, name: string) {
@@ -114,6 +114,8 @@ test('joins, a rebuy and a leave are announced to everyone, and kept in the hand
   const before = { hands: await log.locator('.log-hand:not(.log-hand-live)').count(), lines };
   await a.page.reload();
   await expect.poll(async () => (await debug(a.page)).seat, { timeout: 20_000 }).toBe(0);
+  // Caught up: with a checkpoint the seat is known at once, before the relay's newer records are in.
+  await expect.poll(async () => (await debug(a.page)).status, { timeout: 30_000 }).toBe('live');
   await a.page.waitForTimeout(500);
   await a.page.keyboard.press('h');
   // Every hand finished so far (play may have gone on while the page reloaded).
