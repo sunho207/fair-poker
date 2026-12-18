@@ -71,8 +71,10 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 
 ## Dealing a hand
 
-1. **Keys.** Each player dealt in sends a fresh hand key with its proof. The first key at or after the hand's start time opens the hand; the rest follow.
+1. **Keys.** Each player dealt in sends a fresh hand key with its proof.
 2. **Shuffle.** Starting left of the button, each player in turn shuffles and re-encrypts the deck and sends it with its shuffle proof. Every browser verifies every pass before the next. The deck is uniformly random if any one player shuffled honestly.
+
+   **Built while the last result is shown.** Keys and passes for the next hand start as soon as a hand ends, for the players who would be dealt in next, with no deadline (nothing is owed yet). At the hand's start time a player sends `DEAL`, and the hand is dealt from that deck at once. If anyone sits out, leaves, joins, rebuys or comes back first, the deck is thrown away and built again for the new players: each sends the same hand key again for the new deck, naming the new deck's start as its base, so it isn't two answers to one decision. Whatever isn't in at the start time (a player who dropped, or a slow phone) is owed after the deal, with the usual 30 s deadlines. A bad proof between hands sits that player out. Nothing about the deck depends on the hand before (which seat gets which card is decided only at the deal), so building it early gives nobody anything. Tables made before rules 6 deal as before: the first hand key at or after the start time opens the hand.
 3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
 4. **Betting** works as in any no-limit hold'em game.
 5. **The board.** For each street, every player still at the table sends their tokens for the next cards, and the cards open for everyone. A player who folds sends their tokens for every board card still to come at once (`FOLD_SHARES`), so they owe nothing more that hand and can close the app. This gives nothing away: a card still opens only when every player's token for it is in.
@@ -83,7 +85,7 @@ Hand keys are kept in the browser's localStorage for the last few hands, so a re
 
 A message this browser owes (its hand key, shuffle pass, tokens or muck) counts as sent only once it has gone out, and after a dropped connection it is sent again, exactly as signed, if the table is still waiting for it: a pass sent into a dying connection (a phone switching networks or apps) would otherwise never arrive, and the 30 s deadline would void the hand.
 
-**Checkpoints.** After each hand, the browser saves the records it has checked and its state between hands in IndexedDB (`client/src/game/checkpointStore.ts`). A reload picks up from there and asks the relay only for newer records, instead of replaying the whole night (several seconds by hand 100 on a laptop; longer on a tablet). The checkpoint is only that browser's own view: the other players check everything themselves, and **Verify session** re-checks every record from scratch. It's refused (and the browser replays from the start) if its records don't hash-link, belong to another table, rules or app build, or if the relay's next record doesn't link onto it.
+**Checkpoints.** After each hand, the browser saves the records it has checked and its state between hands in IndexedDB (`client/src/game/checkpointStore.ts`). A reload picks up from there and asks the relay only for newer records, instead of replaying the whole night (several seconds by hand 100 on a laptop; longer on a tablet). It's saved as a hand ends, before any key for the next hand's deck is in (that deck's verified state isn't saved). The checkpoint is only that browser's own view: the other players check everything themselves, and **Verify session** re-checks every record from scratch. It's refused (and the browser replays from the start) if its records don't hash-link, belong to another table, rules or app build, or if the relay's next record doesn't link onto it.
 
 ## Records and the chain
 
@@ -144,8 +146,9 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 | `CREATE` | host | name, config, relay key, `cards: 'mental'` (required), optional resume record, ready check |
 | `JOIN` | anyone | name, seat |
 | `START` | host | — |
-| `HAND_KEY` | each player dealt in | public key, ownership proof |
-| `SHUFFLE` | each player in turn | re-encrypted deck, Bayer–Groth proof |
+| `HAND_KEY` | each player dealt in | public key, ownership proof (between hands: for the next hand's deck) |
+| `SHUFFLE` | each player in turn | re-encrypted deck, Bayer–Groth proof (between hands: for the next hand's deck) |
+| `DEAL` | a player dealt in | — (deal the next hand from the deck built for it, at or after its start time) |
 | `SHARE` | players owing tokens | positions, tokens, DLEQ proofs |
 | `MUCK` | player at showdown | — |
 | `FOLD_SHARES` | player who has folded | tokens and DLEQ proofs for every board card still to come |

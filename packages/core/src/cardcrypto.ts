@@ -14,7 +14,7 @@ import { b64url, fromB64url, utf8 } from './sig.js';
  * check ends the hand (VOID or FORFEIT), so that state never holds anything the game didn't accept.
  */
 
-export type CryptoRequest =
+export type CryptoRequest = (
   /** A hand key and its ownership proof; the player's index is the order keys were accepted. */
   | { op: 'key'; hand: number; publicKey: string; proof: string }
   /** The next shuffle pass against the current verified deck (the first seals the keys). */
@@ -22,7 +22,14 @@ export type CryptoRequest =
   /** A player's reveal token for a deck position. */
   | { op: 'token'; hand: number; position: number; player: number; token: string; proof: string }
   /** Open a position once every player's token is in: the card. */
-  | { op: 'unmask'; hand: number; position: number };
+  | { op: 'unmask'; hand: number; position: number }
+) & {
+  /**
+   * Which of the hand's decks (rules 6+): a deck built between hands is named by the record that
+   * started it, so one thrown away (the players changed) is never mixed with the next.
+   */
+  deckId?: number;
+};
 
 export type CryptoVerdict = { ok: true; card?: number } | { ok: false; error: string };
 
@@ -50,23 +57,51 @@ export function handContext(tableId: string, hand: number): Uint8Array {
 }
 
 /**
- * Runs requests against a backend, keeping one verified hand open at a time (opening the next
- * closes the last). Used by `TableSession`.
+ * Runs requests against a backend. Keeps two verified decks open: the last hand's (a winner may
+ * still show after it) and the next one's, which is built while that hand's result is shown. A
+ * newer deck for the same hand replaces the older one. Used by `TableSession`.
  */
 export class CryptoRunner {
-  private open: { hand: number; handle: number; sealed: boolean } | null = null;
+  private decks: { hand: number; deckId: number | undefined; handle: number; sealed: boolean }[] = [];
 
   constructor(
     readonly backend: CardCryptoBackend,
     readonly tableId: string,
   ) {}
 
-  /** The verified state of `hand`, for the client's own shuffles and tokens. */
-  async handle(hand: number): Promise<number> {
-    if (this.open?.hand === hand) return this.open.handle;
-    if (this.open) await this.backend.closeHand(this.open.handle);
-    this.open = { hand, handle: await this.backend.openHand(handContext(this.tableId, hand)), sealed: false };
-    return this.open.handle;
+  /** Opening and closing decks one at a time (the client asks for handles outside the request queue). */
+  private opening: Promise<unknown> = Promise.resolve();
+  private deck(hand: number, deckId?: number): Promise<{ hand: number; deckId: number | undefined; handle: number; sealed: boolean }> {
+    const next = this.opening.then(() => this.deckNow(hand, deckId));
+    this.opening = next.catch(() => {});
+    return next;
+  }
+
+  private async deckNow(hand: number, deckId?: number) {
+    const found = this.decks.find((d) => d.hand === hand && d.deckId === deckId);
+    if (found) return found;
+    // A late ask for a deck that was thrown away (a shuffle started just before the players changed)
+    // must not replace the one that took its place. A hand's own deck (no id) is always the newest.
+    const rank = (id: number | undefined) => id ?? Infinity;
+    if (this.decks.some((d) => d.hand === hand && rank(d.deckId) > rank(deckId))) throw new Error(`hand ${hand}: that deck was replaced`);
+    // A deck for this hand that was thrown away, and anything older than the last hand, are done with.
+    for (const d of [...this.decks]) {
+      if (d.hand === hand || d.hand < hand - 1) await this.close(d);
+    }
+    while (this.decks.length >= 2) await this.close(this.decks.reduce((a, b) => (b.hand < a.hand ? b : a)));
+    const d = { hand, deckId, handle: await this.backend.openHand(handContext(this.tableId, hand)), sealed: false };
+    this.decks.push(d);
+    return d;
+  }
+
+  private async close(d: (typeof this.decks)[number]): Promise<void> {
+    this.decks = this.decks.filter((x) => x !== d);
+    await this.backend.closeHand(d.handle);
+  }
+
+  /** The verified state of `hand`'s deck, for the client's own shuffles and tokens. */
+  async handle(hand: number, deckId?: number): Promise<number> {
+    return (await this.deck(hand, deckId)).handle;
   }
 
   /** Requests run one after another (checks change the hand's state), but can be sent at once. */
@@ -78,16 +113,17 @@ export class CryptoRunner {
   }
 
   private async runNow(req: CryptoRequest): Promise<CryptoVerdict> {
-    const h = await this.handle(req.hand);
+    const d = await this.deck(req.hand, req.deckId);
+    const h = d.handle;
     try {
       switch (req.op) {
         case 'key':
           await this.backend.verifyKey(h, fromB64url(req.publicKey), fromB64url(req.proof));
           return { ok: true };
         case 'shuffle':
-          if (!this.open!.sealed) {
+          if (!d.sealed) {
             await this.backend.sealKeys(h);
-            this.open!.sealed = true;
+            d.sealed = true;
           }
           await this.backend.verifyShuffle(h, fromB64url(req.deck), fromB64url(req.proof));
           return { ok: true };
@@ -103,13 +139,13 @@ export class CryptoRunner {
   }
 
   /** Seal the keys now if no shuffle has yet (the shuffler needs it before making the first pass). */
-  async sealed(hand: number): Promise<number> {
-    const h = await this.handle(hand);
-    if (!this.open!.sealed) {
-      await this.backend.sealKeys(h);
-      this.open!.sealed = true;
+  async sealed(hand: number, deckId?: number): Promise<number> {
+    const d = await this.deck(hand, deckId);
+    if (!d.sealed) {
+      await this.backend.sealKeys(d.handle);
+      d.sealed = true;
     }
-    return h;
+    return d.handle;
   }
 }
 

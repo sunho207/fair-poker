@@ -54,7 +54,7 @@ jobs:
             args: e2e/checkpoint.spec.ts e2e/archive.spec.ts e2e/autoReady.spec.ts e2e/release.spec.ts
           - group: table and crypto
             args: >-
-              e2e/online.spec.ts e2e/preActions.spec.ts e2e/blinds.spec.ts e2e/notices.spec.ts e2e/showdown.spec.ts
+              e2e/online.spec.ts e2e/preActions.spec.ts e2e/blinds.spec.ts e2e/notices.spec.ts e2e/showdown.spec.ts e2e/earlyDeck.spec.ts
               e2e/lostShuffle.spec.ts e2e/relayClock.spec.ts e2e/crypto.spec.ts e2e/shuffle.spec.ts
               --grep-invert "six browsers"
     steps:
