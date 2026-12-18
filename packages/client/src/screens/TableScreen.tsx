@@ -617,6 +617,27 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   // The table's message says who won what; each winner's net is in their badge.
   const headline = result ? resultLines(state, result, fmt, false) : [];
 
+  // On a phone the result goes in the controls area: above whatever buttons are there between hands.
+  const phoneResult =
+    portrait && complete && headline.length > 0 ? (
+      <div className={`result-banner result-in-dock ${(result?.net[hero] ?? 0) > 0 ? 'result-hero' : ''}`}>
+        {headline.slice(0, 3).map((l, i) => (
+          <div key={i} className={i === 0 ? 'result-main' : 'result-sub'}>
+            {l}
+          </div>
+        ))}
+      </div>
+    ) : null;
+  const withResult = (caption: ReactNode) =>
+    phoneResult ? (
+      <>
+        {phoneResult}
+        {caption && <div className="dock-caption-after">{caption}</div>}
+      </>
+    ) : (
+      caption
+    );
+
   /** Online states that replace the usual controls: connecting, picking a seat, waiting to start. */
   const onlineDock = (o: OnlineInfo): ReactNode => {
     if (o.ended)
@@ -715,27 +736,44 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
       );
       if (waiting.includes(hero))
         return (
-          <Dock caption={others.length ? `Ready for the next hand? · Also waiting for ${listNames(others)}` : 'Ready for the next hand?'}>
+          <Dock caption={withResult(others.length ? `Ready for the next hand? · Also waiting for ${listNames(others)}` : 'Ready for the next hand?')}>
             <button className="btn btn-raise" type="button" onClick={() => controller.ready?.()}>
               I'm ready
             </button>
             {auto}
           </Dock>
         );
+      // Ready: the button stays, pressed. Tapping it again takes it back (before the deal).
+      const readied = (
+        <button
+          className="btn btn-call ready-on"
+          type="button"
+          aria-pressed
+          onClick={() => controller.unready?.()}
+          title="You're ready. Tap to take it back."
+        >
+          Ready ✓
+        </button>
+      );
       return (
-        <Dock tone={o.isHost && o.readyCount >= 2 ? undefined : 'quiet'} caption={o.isHost && o.readyCount >= 2 ? `You're ready · Waiting for ${listNames(others)}` : undefined}>
-          {o.isHost && o.readyCount >= 2 ? (
+        <Dock caption={withResult(others.length ? `You're ready · Waiting for ${listNames(others)}` : "Everyone's ready · Dealing…")}>
+          {readied}
+          {o.isHost && o.readyCount >= 2 && others.length > 0 && (
             <button className="btn btn-call" type="button" onClick={() => controller.dealNow?.()} title="They're sat out and can sit back in">
               Deal without {others.length === 1 ? 'them' : 'them all'}
             </button>
-          ) : (
-            <DockStatus>You're ready · Waiting for {listNames(others)}</DockStatus>
           )}
           {auto}
         </Dock>
       );
     }
     return null;
+  };
+  // Ready check tables, between hands: who has said they're ready, for everyone to see.
+  const readyFor = (seat: number): boolean | undefined => {
+    const waiting = online?.waitingForReady;
+    if (!waiting || !eligibleSeats(state).includes(seat)) return undefined;
+    return !waiting.includes(seat);
   };
   const facingBet = !!hand && !!heroHs && hand.currentBet > heroHs.streetBet;
   const heroInHand = !!heroHs && !heroHs.folded && !complete;
@@ -783,6 +821,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             }
             onHistory={() => setHistoryOpen((o) => !o)}
             onEndGame={online?.isHost && online.started && !online.ending && controller.endGame ? () => controller.endGame!() : undefined}
+            dealNow={
+              // Host, ready check, between hands, someone not ready: deal anyway; they're sat out until they're back.
+              online?.isHost && online.readyCheck && online.waitingForReady && online.waitingForReady.length > 0 && controller.dealNow
+                ? {
+                    sitsOut: online.waitingForReady.map((s) => state.seats[s]?.name ?? `Seat ${s + 1}`),
+                    possible: online.readyCount >= 2,
+                    deal: () => controller.dealNow!(),
+                  }
+                : undefined
+            }
             onExport={controller.exportSession ? () => downloadJson(`fair-poker-${online?.tableId ?? 'session'}.json`, controller.exportSession!()) : undefined}
             onVerify={
               controller.verify
@@ -1074,6 +1122,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     pileSide={pileSide(pos.side, pos.x, portrait, pos.level)}
                     upper={pos.y < 50}
                     offline={online?.offline.includes(seat)}
+                    ready={readyFor(seat)}
+                    actionKey={hs?.lastAction && hand ? `${hand.number}-${hand.street}-${hs.lastAction.kind}-${hs.lastAction.amount}` : undefined}
                   />
                 );
               })}
@@ -1217,7 +1267,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               <button
                 className={`btn ${snap.showdown.suggest === 'muck' ? 'btn-raise' : 'btn-call'}`}
                 type="button"
-                onClick={() => (snap.showdown!.suggest === 'show' ? setConfirmMuck(true) : controller.chooseShowdown!('muck'))}
+                onClick={() => (snap.showdown!.canWin ? setConfirmMuck(true) : controller.chooseShowdown!('muck'))}
               >
                 Muck
               </button>
@@ -1263,13 +1313,13 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               onChange={(p) => controller.setPreAction(p)}
             />
           ) : heroPlayer && heroPlayer.stack === 0 && !heroInHand ? (
-            <Dock caption="You're out of chips">
+            <Dock caption={withResult("You're out of chips")}>
               <button className="btn btn-raise" type="button" onClick={() => controller.rebuy()}>
                 Rebuy <span className="btn-amount">{fmt(state.config.startingStack)}</span>
               </button>
             </Dock>
           ) : heroPlayer?.sittingOut && !heroInHand ? (
-            <Dock caption="You're sitting out · The game carries on without you">
+            <Dock caption={withResult("You're sitting out · The game carries on without you")}>
               <button className="btn btn-call" type="button" onClick={() => controller.sitIn()}>
                 Sit back in
               </button>
@@ -1404,6 +1454,8 @@ interface SettingsProps {
   onHistory?: () => void;
   /** Host: end the game for everyone. */
   onEndGame?: () => void;
+  /** Host, ready check, between hands: deal without those not ready (they're sat out). */
+  dealNow?: { sitsOut: string[]; possible: boolean; deal: () => void };
   online: boolean;
   onExport?: () => void;
   onVerify?: () => void;
@@ -1417,7 +1469,7 @@ const SPEEDS: { id: Speed; label: string }[] = [
   { id: 'fast', label: 'Fast' },
 ];
 
-function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   const mics = useMicrophones();
   const [open, setOpen] = useState(false);
@@ -1568,6 +1620,25 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
           )}
 
           <div className="settings-divider" />
+          {dealNow && (
+            <button
+              className="settings-item settings-item-stack"
+              role="menuitem"
+              type="button"
+              disabled={!dealNow.possible}
+              onClick={() => {
+                setOpen(false);
+                dealNow.deal();
+              }}
+            >
+              <span>Deal now</span>
+              <small>
+                {dealNow.possible
+                  ? `Sits out ${listNames(dealNow.sitsOut)} until they're back`
+                  : 'Needs at least two players ready'}
+              </small>
+            </button>
+          )}
           {onEndGame &&
             (confirmEnd ? (
               <div className="settings-confirm">

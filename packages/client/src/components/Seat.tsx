@@ -49,6 +49,32 @@ export interface SeatProps {
   upper: boolean;
   /** Online: this player's browser isn't connected. */
   offline?: boolean;
+  /** Identifies the latest action (hand, street, move), so its message pops up once per move. */
+  actionKey?: string;
+  /** Ready check tables, between hands: whether this player said they're ready (undefined: no check). */
+  ready?: boolean;
+}
+
+/** What a player just did, in a few words, for the message that pops up at their seat. */
+function actionWords(kind: string, amount: number, fmt: (n: number) => string): string | null {
+  switch (kind) {
+    case 'fold':
+      return 'Folds';
+    case 'check':
+      return 'Checks';
+    case 'call':
+      return `Calls ${fmt(amount)}`;
+    case 'bet':
+      return `Bets ${fmt(amount)}`;
+    case 'raise':
+      return `Raises to ${fmt(amount)}`;
+    case 'allin':
+      return `All-in ${fmt(amount)}`;
+    case 'timeout':
+      return 'Timed out · folds';
+    default:
+      return null; // blinds and antes: the chips say it
+  }
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -102,6 +128,7 @@ export function Seat(props: SeatProps) {
     !inHand ? 'seat-out' : '',
     isWinner ? 'seat-winner' : '',
     props.offline ? 'seat-offline' : '',
+    props.ready === true ? 'seat-ready' : props.ready === false ? 'seat-not-ready' : '',
   ].join(' ');
 
   // An opponent's cards face up (shown at the showdown, or turned up for an all-in): larger, and
@@ -144,9 +171,15 @@ export function Seat(props: SeatProps) {
         <div className="avatar">
           {isActing && deadline !== null && <TimerRing deadline={deadline} totalMs={turnMs} />}
           <span className="avatar-initials">{initials(player.name)}</span>
+          {props.ready !== undefined && (
+            <span className={`ready-tag ${props.ready ? 'ready-yes' : 'ready-no'}`} title={props.ready ? 'Ready' : 'Not ready yet'} aria-label={props.ready ? 'Ready' : 'Not ready yet'}>
+              {props.ready ? '✓' : '…'}
+            </span>
+          )}
         </div>
         <div className="seat-info">
-          {showAction ? (
+          {/* All-in: the name stays; the stack line says it. */}
+          {showAction && action.kind !== 'allin' ? (
             <div className={`seat-name seat-action action-${action.kind}`} key={`${action.kind}-${action.amount}`}>
               {ACTION_LABELS[action.kind]}
             </div>
@@ -171,6 +204,12 @@ export function Seat(props: SeatProps) {
         {pileAmount > 0 && <ChipPile chips={pile} seed={seed} compact={props.compact} className="seat-chips" />}
       </div>
 
+      {/* What they just did, for everyone else to see: pops up, then fades. */}
+      {!isHero && showAction && props.actionKey && actionWords(action.kind, action.amount, fmt) && (
+        <div key={props.actionKey} className={`action-bubble action-bubble-${action.kind}`} role="status">
+          {actionWords(action.kind, action.amount, fmt)}
+        </div>
+      )}
       {status && <div className="seat-status">{status}</div>}
       {handLabel && <div className={`hand-label ${isWinner ? 'hand-label-win' : ''}`}>{handLabel}</div>}
     </div>

@@ -1,8 +1,8 @@
 import { type Browser, type Page, expect, test } from '@playwright/test';
 
 /**
- * The showdown: each player in turn gets Show and Muck, with a 3-second default (show a hand that can
- * still win, muck one that can't). After everyone else folds, the winner may show their cards
+ * The showdown: each player in turn gets Show and Muck for 3 seconds; untouched, the hand is shown
+ * (mucking one that could still win asks first). After everyone else folds, the winner may show their cards
  * (hidden unless they tap within 3 seconds).
  */
 
@@ -44,7 +44,7 @@ async function table(browser: Browser, names: string[]) {
   return ps;
 }
 
-test('at a showdown everyone gets Show or Muck with a 3-second default, and nobody waiting loses a hand that could win', async ({ browser }) => {
+test('at a showdown everyone gets Show or Muck for 3 seconds, untouched hands are shown, and mucking a hand that could win asks first', async ({ browser }) => {
   test.setTimeout(180_000);
   const ps = await table(browser, ['Ava', 'Ben', 'Cal']);
   const pages = ps.map((p) => p.page);
@@ -73,8 +73,8 @@ test('at a showdown everyone gets Show or Muck with a 3-second default, and nobo
   }
   console.log('DEFAULTS SEEN:', [...new Set(seen)].join(', '));
   expect(confirmed).toBe(true);
-  // The first to show always shows by default (nobody has shown yet, so it could win).
-  expect(seen[0]).toBe('Showing');
+  // Untouched, every hand is shown.
+  expect([...new Set(seen)]).toEqual(['Showing']);
   // Every screen agrees, and nobody tapped anything.
   const finals = await Promise.all(pages.map(onScreen));
   for (const f of finals) expect(JSON.stringify(f!.players.map((p) => p?.shown ?? null))).toBe(JSON.stringify(finals[0]!.players.map((p) => p?.shown ?? null)));

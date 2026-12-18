@@ -204,6 +204,9 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
 /** How long a player has to tap Show or Muck at a showdown (or Show after winning uncontested) before the default. */
 const SHOWDOWN_CHOICE_MS = 3000;
 
+/** Auto ready leaves a hand's result on screen at least this long before saying ready. */
+const RESULT_MIN_MS = 3000;
+
 /** How long a join, rebuy or leave notice stays up for everyone. */
 const NOTICE_MS = 6000;
 
@@ -456,10 +459,18 @@ export class NetTable implements TableController {
     void this.send('READY', { hand: this.ps.table.handNumber + 1 });
   }
 
+  /** Ready check tables: not ready after all (before the next hand is dealt). Turns auto ready off too. */
+  unready(): void {
+    if (this.autoReady) this.setAutoReady(false);
+    void this.send('UNREADY', { hand: this.ps.table.handNumber + 1 });
+  }
+
   /** Ready check tables: say ready by itself after every hand (this table, this browser). */
   private autoReady = false;
   /** The hand auto ready last said ready for (once each). */
   private autoReadyFor = 0;
+  /** When this screen showed a hand's result: auto ready leaves it up at least RESULT_MIN_MS. */
+  private resultShown: { hand: number; at: number } | null = null;
 
   setAutoReady(on: boolean): void {
     this.autoReady = on;
@@ -484,6 +495,9 @@ export class NetTable implements TableController {
     if (!ps.readyCheck || !ps.started || ps.ending || ps.table.hand === null || handInProgress(ps.table)) return;
     const next = ps.table.handNumber + 1;
     if (this.autoReadyFor === next || !notReady(ps).includes(seat)) return;
+    // Everyone on auto ready would deal the next hand at once: the result stays up a while first.
+    const shown = this.resultShown;
+    if (!shown || shown.hand !== ps.table.hand.number || Date.now() - shown.at < RESULT_MIN_MS) return;
     this.autoReadyFor = next;
     // Not sent (e.g. reconnecting): try again on the next round.
     void this.send('READY', { hand: next }).then((sent) => {
@@ -865,6 +879,7 @@ export class NetTable implements TableController {
     // event, and the jump to the present after catching up): into the history, once.
     if (finished && state.hand?.result) {
       patch.history = withHand(this.snapshot.history, state);
+      this.resultShown = { hand: state.hand.number, at: Date.now() };
       if (event) this.offerShow(state);
     }
     const hero = this.mySeat() ?? -1;
@@ -976,7 +991,7 @@ export class NetTable implements TableController {
       notice: this.liveNotice,
       showdown:
         this.pick && !this.pick.done && this.ps.wait?.kind === 'show' && this.ps.wait.key === this.pick.key
-          ? { suggest: this.pick.suggest, endsAt: this.pick.endsAt }
+          ? { suggest: this.pick.suggest, canWin: this.pick.canWin, endsAt: this.pick.endsAt }
           : null,
       showOffer: this.offer && Date.now() < this.offer.endsAt ? this.offer : null,
     };
@@ -1163,9 +1178,9 @@ export class NetTable implements TableController {
   private showdownChoice(key: string, seat: number): 'show' | 'muck' | null {
     if (this.ps.table.hand?.runout) return 'show';
     if (this.queue.length) return null;
-    const suggest = this.wouldShow(seat) ? 'show' : 'muck';
+    // Untouched, a hand is always shown: hiding it takes a tap on Muck (asked first if it could still win).
     if (this.pick?.key !== key) {
-      this.pick = { key, choice: null, suggest, endsAt: Date.now() + SHOWDOWN_CHOICE_MS };
+      this.pick = { key, choice: null, suggest: 'show', canWin: this.wouldShow(seat), endsAt: Date.now() + SHOWDOWN_CHOICE_MS };
       this.refresh();
       return null;
     }
@@ -1178,7 +1193,7 @@ export class NetTable implements TableController {
   }
 
   /** The showdown choice in progress (if it's this player's turn to show or muck). */
-  private pick: { key: string; choice: 'show' | 'muck' | null; suggest: 'show' | 'muck'; endsAt: number; done?: boolean } | null = null;
+  private pick: { key: string; choice: 'show' | 'muck' | null; suggest: 'show' | 'muck'; canWin: boolean; endsAt: number; done?: boolean } | null = null;
 
   /** Won without a showdown (everyone else folded): the winner may show, briefly; by default they don't. */
   private offer: { hand: number; endsAt: number } | null = null;

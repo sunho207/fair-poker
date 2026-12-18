@@ -117,6 +117,27 @@ describe('protocol', () => {
     expect(h.ps.table.hand!.players[2]).toBeNull();
   });
 
+  it('ready check: a player can take back their ready before the next hand is dealt', async () => {
+    const h = await setup(2, 'tbl', { readyCheck: true });
+    await foldOut(h);
+    expect(outcome(await h.send('p0', 'UNREADY', { hand: 2 }))).toBe('IGNORE'); // wasn't ready
+    await h.send('p0', 'READY', { hand: 2 });
+    await h.send('p1', 'READY', { hand: 2 });
+    // Everyone ready: the deal is due...
+    expect(h.ps.wait).toMatchObject({ kind: 'start', hand: 2 });
+    // ...until one takes it back: nothing is dealt, and they're waited for again.
+    expect(outcome(await h.send('p1', 'UNREADY', { hand: 3 }))).toBe('IGNORE'); // the wrong hand
+    expect(outcome(await h.send('p1', 'UNREADY', { hand: 2 }))).toBe('APPLY');
+    expect(h.ps.ready).toEqual([h.pub('p0')]);
+    expect(h.ps.wait).toBeNull();
+    // Ready again: the deal is due again, and goes ahead.
+    await h.send('p1', 'READY', { hand: 2 });
+    expect(h.ps.wait).toMatchObject({ kind: 'start', hand: 2 });
+    await toTurn(h);
+    // Not during a hand.
+    expect(outcome(await h.send('p0', 'UNREADY', { hand: 3 }))).toBe('IGNORE');
+  });
+
   it('without the ready check, READY is ignored and hands follow on', async () => {
     const h = await setup(2);
     await foldOut(h);

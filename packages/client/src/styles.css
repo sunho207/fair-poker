@@ -3765,3 +3765,121 @@ li.go-me {
   color: var(--gold-2);
   box-shadow: inset 0 0 0 1px var(--gold);
 }
+
+/* Ready check tables, between hands: a badge on each player's avatar. Green tick: ready. Grey dots,
+   dimmed ring: still to say. */
+.avatar {
+  position: relative;
+}
+.ready-tag {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 0.62rem;
+  font-weight: 800;
+  line-height: 1;
+  border: 1.5px solid rgba(5, 20, 13, 0.9);
+  z-index: 2;
+}
+.ready-yes {
+  background: #3fbf7f;
+  color: #062014;
+}
+.ready-no {
+  background: #59615c;
+  color: #e6ece8;
+}
+.seat-ready .avatar {
+  box-shadow: 0 0 0 2px #3fbf7f;
+}
+.seat-not-ready .avatar {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.18);
+}
+
+/* A phone's result above the between-hands buttons: the usual caption follows it. */
+.dock-caption .result-in-dock {
+  margin-bottom: 6px;
+  color: var(--text);
+}
+.dock-caption-after {
+  margin-top: 2px;
+}
+
+/* What a player just did: a bubble at their seat (above their cards; below the plate's top for the
+   top seats, whose cards hang underneath), shown for a couple of seconds. */
+.action-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 48px);
+  translate: -50% 0;
+  z-index: 6;
+  padding: 0.3em 0.75em;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(10, 18, 14, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fff;
+  pointer-events: none;
+  animation: action-pop 2.4s ease both;
+}
+.seat-top .action-bubble {
+  bottom: calc(100% + 6px);
+}
+.action-bubble-raise,
+.action-bubble-bet,
+.action-bubble-allin {
+  border-color: var(--gold);
+  color: var(--gold-2);
+}
+.action-bubble-fold,
+.action-bubble-timeout {
+  color: rgba(255, 255, 255, 0.7);
+}
+@keyframes action-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.9);
+  }
+  8% {
+    opacity: 1;
+    transform: translateY(0) scale(1.04);
+  }
+  14% {
+    transform: scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* "Ready ✓": pressed, in green; tapping it again takes it back. */
+.ready-on {
+  border-color: #3fbf7f;
+  color: #8fe3b8;
+  box-shadow: inset 0 0 0 1px #3fbf7f;
+}
+
+/* A menu item with a line of explanation under it. */
+.settings-item-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.settings-item-stack small {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.settings-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

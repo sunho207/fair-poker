@@ -34,7 +34,7 @@ export const PROTOCOL_VERSION = 2;
  * won't play at it: two browsers applying different rules to the same moves could disagree on the
  * money. Tables made before this existed are rules 0.
  */
-export const RULES_VERSION = 3;
+export const RULES_VERSION = 4;
 
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
@@ -91,6 +91,8 @@ export interface Bodies {
   SIGN_HAND: { hand: number; hash: string };
   /** Ready check tables: this seat is ready for hand `hand` (the next one). */
   READY: { hand: number };
+  /** Ready check tables: not ready after all for hand `hand` (the next one; before it's dealt). */
+  UNREADY: { hand: number };
   /** Ready check tables, host only: deal now, sitting out whoever isn't ready (at least two are). */
   DEAL_NOW: Record<string, never>;
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
@@ -669,6 +671,15 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       if ((body as unknown as Bodies['READY']).hand !== ps.table.handNumber + 1) ignore('stale ready');
       if (ps.ready.includes(env.pub)) ignore('already ready');
       ps.ready.push(env.pub);
+      return;
+    }
+    case 'UNREADY': {
+      if (seat === null) ignore('not seated');
+      if (!ps.readyCheck) ignore('no ready check at this table');
+      if (handInProgress(ps.table)) ignore('a hand is in progress');
+      if ((body as unknown as Bodies['UNREADY']).hand !== ps.table.handNumber + 1) ignore('stale ready');
+      if (!ps.ready.includes(env.pub)) ignore('not ready');
+      ps.ready = ps.ready.filter((p) => p !== env.pub);
       return;
     }
     case 'DEAL_NOW': {
