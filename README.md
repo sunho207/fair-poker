@@ -231,6 +231,13 @@ The local relay sends catch-up in small pages (20 KB) and builds the archive fil
 
 For voice in development, put `ELEVENLABS_API_KEY` in `packages/client/.env.local` (never committed). The dev server exchanges it for single-use tokens at `/api/stt-token`.
 
-The shuffle module's build (`packages/shuffle-wasm/pkg`) is committed, so Rust is needed only to rebuild it: `npm run build -w @fairpoker/shuffle-wasm` (toolchain in `rust-toolchain.toml`, plus `cargo install wasm-bindgen-cli --version 0.2.130`). The build remaps source paths, so the binary carries no machine-specific paths. `npm run vectors -w @fairpoker/shuffle-wasm` regenerates the test vectors; doing so makes builds before and after incompatible.
+The shuffle module's build (`packages/shuffle-wasm/pkg`) is committed, so Rust is needed only to rebuild it: `npm run build -w @fairpoker/shuffle-wasm` (toolchain in `rust-toolchain.toml`, plus `cargo install wasm-bindgen-cli --version 0.2.130`). The build remaps source paths, so the binary carries no machine-specific paths. The committed build is made on x86_64 Linux (CI's `wasm.yml` checks it byte for byte): Cargo mixes the build machine's platform into crate hashes, so a build on a Mac has the same code laid out differently. To update `pkg` after changing the Rust, take the `wasm-build` file from the failed check's run. `npm run vectors -w @fairpoker/shuffle-wasm` regenerates the test vectors; doing so makes builds before and after incompatible.
 
 `/crypto-check.html` on the dev server checks the test vectors in the browser's crypto worker, and `/bench.html` times the full shuffle flow on any device.
+
+### Continuous integration
+
+GitHub Actions (`.github/workflows`) runs on every pull request; nothing in CI deploys.
+
+- **CI** (`ci.yml`): typecheck and unit tests, and alongside them every browser test (the crypto worker in Chrome, Firefox and WebKit, and the games against the local relay), in four groups of about the same length on separate machines (a new test file must be added to a group in `ci.yml`; CI checks). It can also be run by hand from the Actions tab.
+- **Shuffle WASM** (`wasm.yml`): when `packages/shuffle-wasm` changes, the Rust tests, then a rebuild on x86_64 Linux that must match the committed `pkg` byte for byte.

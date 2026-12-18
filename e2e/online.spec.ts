@@ -49,12 +49,19 @@ async function player(browser: Browser, name: string, opts: { turnSeconds?: numb
 
 /** The app's own view of the game (development builds only); waits through a reload. */
 async function debug(page: Page): Promise<Debug> {
-  const handle = await page.waitForFunction(
-    () => (window as unknown as { __fairpoker?: { debug(): Debug } }).__fairpoker?.debug(),
-    null,
-    { timeout: 20_000 },
-  );
-  return (await handle.jsonValue()) as Debug;
+  for (;;) {
+    try {
+      const handle = await page.waitForFunction(
+        () => (window as unknown as { __fairpoker?: { debug(): Debug } }).__fairpoker?.debug(),
+        null,
+        { timeout: 20_000 },
+      );
+      return (await handle.jsonValue()) as Debug;
+    } catch (e) {
+      // The page reloaded between finding the view and reading it: read the new page's.
+      if (!/Execution context was destroyed|navigation/i.test(String(e))) throw e;
+    }
+  }
 }
 
 async function createTable(host: Page): Promise<string> {

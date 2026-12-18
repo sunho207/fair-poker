@@ -1,0 +1,88 @@
+# Every pull request (and main): typecheck and unit tests, and alongside them every browser test, in four
+# groups of about the same length (about 25 minutes on one machine; the six-browser game alone is ~8).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Typecheck and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # GitHub's runners are slower than a laptop: the crypto-heavy tests need more than Vitest's default 5 s.
+      - run: npm test --workspaces --if-present -- --testTimeout=120000
+      # Every browser test file is in one of the e2e groups below (a new file must be added to one).
+      - name: Every browser test is in a group
+        run: |
+          for f in e2e/*.spec.ts; do
+            grep -q "$f" .github/workflows/ci.yml || { echo "::error::$f is in no e2e group in ci.yml"; exit 1; }
+          done
+
+  e2e:
+    name: Browser tests (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Balanced by measured time on these runners. The six-browser game is the floor (about 8 min).
+        include:
+          - group: six browsers
+            args: e2e/online.spec.ts --grep "six browsers"
+          - group: disconnects
+            args: e2e/disconnect.spec.ts e2e/moveSeat.spec.ts
+          - group: reloads and archive
+            args: e2e/checkpoint.spec.ts e2e/archive.spec.ts e2e/autoReady.spec.ts e2e/release.spec.ts
+          - group: table and crypto
+            args: >-
+              e2e/online.spec.ts e2e/preActions.spec.ts e2e/blinds.spec.ts e2e/notices.spec.ts e2e/showdown.spec.ts
+              e2e/lostShuffle.spec.ts e2e/relayClock.spec.ts e2e/crypto.spec.ts e2e/shuffle.spec.ts
+              --grep-invert "six browsers"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release test reads the commit
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # Chrome for the game tests; Chromium, Firefox and WebKit (iOS Safari's engine) for the crypto worker.
+      # The runner's Microsoft package source isn't needed, and when it's down it fails the whole install.
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+      # Browsers downloaded once per Playwright version; the system packages they need are installed each time.
+      - id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - run: npx playwright install --with-deps chrome chromium firefox webkit
+      # Each machine starts its own local relay (wrangler dev, with local Durable Objects and R2) and
+      # client dev server (playwright.config.ts).
+      - run: npx playwright test ${{ matrix.args }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results-${{ strategy.job-index }}
+          path: test-results/
+          retention-days: 7
