@@ -205,6 +205,8 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
 
 /** DEAL is sent again this often until the hand is dealt. */
 const DEAL_RETRY_MS = 1000;
+/** A browser whose screen hasn't shown the shuffle by this long after the start time deals anyway. */
+const DEAL_ANYWAY_MS = 6000;
 
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
@@ -319,8 +321,7 @@ export class NetTable implements TableController {
   private loop: ReturnType<typeof setInterval>;
   /** Steps waiting to be shown, and when the next one is due. */
   /** Steps waiting to be shown; a null event is a held-back result (see `riverBeforeResult`). */
-  /** Steps to show, in order. `ready`: a deck built before the hand started (no shuffle to show). */
-  private queue: { event: EngineEvent | null; state: TableState; ready?: boolean }[] = [];
+  private queue: { event: EngineEvent | null; state: TableState }[] = [];
 
   /** Queue engine steps for display, splitting a runout's river from its result. */
   private enqueue(steps: Step[]): void {
@@ -334,8 +335,6 @@ export class NetTable implements TableController {
             ? showBeforeResult(prev, step.state)
             : null;
       if (suspense) this.queue.push({ event: step.event, state: suspense }, { event: null, state: step.state });
-      // Dealt from a deck built while the last result was shown: the deck is ready with the hand's start.
-      else if (t === 'DECK_READY' && steps[steps.indexOf(step) - 1]?.event.type === 'START_HAND') this.queue.push({ ...step, ready: true });
       else this.queue.push(step);
     }
   }
@@ -868,13 +867,12 @@ export class NetTable implements TableController {
     // The shuffle on the felt plays at least one full cycle (it has been playing while the keys and
     // passes went round).
     const shuffleLeft = Math.max(0, this.shuffleShownAt + shuffleMs() - Date.now());
-    // A deck built before the hand started is dealt at once: no shuffle on the felt.
-    let ms = behind || next.ready ? 0 : type === 'DECK_READY' ? shuffleLeft : type ? (DELAYS[type] ?? 0) * speedFactor() : 0;
+    let ms = behind ? 0 : type === 'DECK_READY' ? shuffleLeft : type ? (DELAYS[type] ?? 0) * speedFactor() : 0;
     // The deal (or a burn and the street) shown last is still playing on the felt.
     if (!behind) ms = Math.max(ms, this.holdUntil - Date.now());
     // An all-in runout: a beat of suspense before each street.
     if (!behind && type === 'REVEAL' && next.state.hand?.runout) ms = Math.max(0, this.holdUntil - Date.now()) + runoutPauseMs();
-    if (type === 'DECK_READY' && !behind && !next.ready) this.update({ shuffling: true });
+    if (type === 'DECK_READY' && !behind) this.update({ shuffling: true });
     const show = () => {
       this.queueTimer = null;
       const step = this.queue.shift();
@@ -1075,11 +1073,10 @@ export class NetTable implements TableController {
     this.maybeAutoReady();
     const w = this.ps.wait;
     // Waiting on the deck after the pause between hands: the dealer is shuffling.
-    const built = this.ps.next && this.ps.next.mh.passes === this.ps.next.mh.order.length;
     const waitingDeck =
       this.status === 'live' &&
       !this.queue.length &&
-      ((w?.kind === 'start' && this.relayNow() >= w.readyAt && !built) || w?.kind === 'keys' || w?.kind === 'pass');
+      ((w?.kind === 'start' && (this.ps.next ? this.resultSeen() : this.relayNow() >= w.readyAt)) || w?.kind === 'keys' || w?.kind === 'pass');
     const deckQueued = this.queue.some((s) => s.event?.type === 'DECK_READY');
     if (waitingDeck && !this.snapshot.shuffling) {
       this.shuffleShownAt = Date.now();
@@ -1264,6 +1261,10 @@ export class NetTable implements TableController {
       if (this.dutiesDone.has(duty)) return;
       const now = this.relayNow();
       if (w.kind === 'start' && now >= w.readyAt && next?.mh.order.includes(seat)) {
+        // The deck was built while the result was up: deal once this screen has played the shuffle
+        // (or, should it never get there, a while after the start time).
+        const shuffled = this.snapshot.shuffling && !this.queue.length && Date.now() - this.shuffleShownAt >= shuffleMs();
+        if (!shuffled && now < w.readyAt + DEAL_ANYWAY_MS) return;
         // A deck is being built between hands: deal from it. Never our hand key here: it is often
         // the very message we sent for that deck (same hand, same base), which would be ignored as a
         // duplicate if this screen hasn't seen it land yet, and then nobody would deal. A key still
@@ -1315,6 +1316,18 @@ export class NetTable implements TableController {
     } finally {
       this.dutyBusy = false;
     }
+  }
+
+  /**
+   * Between hands at a table that builds the next deck early: has this screen shown the last result
+   * for RESULT_MIN_MS (then the shuffle plays)? Yes if it showed none (the first hand, or caught up
+   * from elsewhere).
+   */
+  private resultSeen(): boolean {
+    const hand = this.ps.table.hand;
+    const shown = this.resultShown;
+    if (!hand || !shown || shown.hand !== hand.number) return true;
+    return Date.now() - shown.at >= RESULT_MIN_MS;
   }
 
   /** When this browser last sent DEAL (it's sent again until the hand is dealt). */

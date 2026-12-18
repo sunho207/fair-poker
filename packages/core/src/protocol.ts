@@ -41,6 +41,11 @@ const EARLY_DECK_RULES = 6;
 
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
+/**
+ * Rules 6: time between one hand ending and the earliest the next can be dealt. The deck is built
+ * meanwhile, and browsers deal once their screens have shown the result and the shuffle.
+ */
+export const EARLY_DECK_NEXT_HAND_MS = 3000;
 /** Time between the host starting the game and the first shuffle. */
 export const FIRST_HAND_MS = 1200;
 
@@ -593,7 +598,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     ps.rules = Number.isSafeInteger(b.rules) ? b.rules! : 0;
     ps.name = String(b.name ?? '').slice(0, 40) || 'Poker night';
     const gap = Number(b.nextHandMs);
-    ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : DEFAULT_NEXT_HAND_MS;
+    ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : ps.rules >= EARLY_DECK_RULES ? EARLY_DECK_NEXT_HAND_MS : DEFAULT_NEXT_HAND_MS;
     ps.readyCheck = b.readyCheck === true;
     if (b.cards !== 'mental') ignore('only mental poker tables exist');
     ps.table = createTable(b.config);
