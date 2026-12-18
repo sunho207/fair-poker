@@ -33,7 +33,7 @@ import { Verification } from '../components/Verification';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
 import { ShuffleShow } from '../components/Shuffle';
-import { FmtContext, makeFmt, useFmt } from '../format';
+import { FmtContext, makeFmt, money, moneyInput, parseMoney, useFmt } from '../format';
 import { RUNOUT, burnMs, dealCardMs, speedFactor } from '../game/pacing';
 import type { TableController } from '../game/controller';
 import type { OnlineInfo } from '../game/netTable';
@@ -852,6 +852,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const blindsLine =
     `Blinds ${fmt(state.config.smallBlind)}/${fmt(state.config.bigBlind)}` +
     (state.config.ante > 0 ? ` · Ante ${fmt(state.config.ante)}` : '') +
+    (state.nextBlinds ? ` → ${fmt(state.nextBlinds.smallBlind)}/${fmt(state.nextBlinds.bigBlind)} next hand` : '') +
     (hand ? ` · Hand #${hand.number}` : '');
 
   return (
@@ -888,6 +889,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     sitsOut: online.waitingForReady.map((s) => state.seats[s]?.name ?? `Seat ${s + 1}`),
                     possible: online.readyCount >= 2,
                     deal: () => controller.dealNow!(),
+                  }
+                : undefined
+            }
+            blinds={
+              online?.isHost && !online.ending && controller.setBlinds
+                ? {
+                    sb: state.config.smallBlind,
+                    bb: state.config.bigBlind,
+                    next: state.nextBlinds ? { sb: state.nextBlinds.smallBlind, bb: state.nextBlinds.bigBlind } : null,
+                    set: (sb, bb) => controller.setBlinds!(sb, bb),
                   }
                 : undefined
             }
@@ -1184,6 +1195,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     offline={online?.offline.includes(seat)}
                     ready={readyFor(seat)}
                     actionKey={hs?.lastAction && hand ? `${hand.number}-${hand.street}-${hs.lastAction.kind}-${hs.lastAction.amount}` : undefined}
+                    decideDeadline={snap.deciding?.seat === seat ? snap.deciding.deadline : null}
+                    reveal={
+                      hand && hs && (hand.phase === 'SHOWDOWN' || complete)
+                        ? hs.shown
+                          ? { kind: 'show', key: `${hand.number}-show` }
+                          : hs.mucked
+                            ? { kind: 'muck', key: `${hand.number}-muck` }
+                            : undefined
+                        : undefined
+                    }
                   />
                 );
               })}
@@ -1528,6 +1549,8 @@ interface SettingsProps {
   onEndGame?: () => void;
   /** Host, ready check, between hands: deal without those not ready (they're sat out). */
   dealNow?: { sitsOut: string[]; possible: boolean; deal: () => void };
+  /** Host: the blinds now, any change waiting for the next hand, and setting them. */
+  blinds?: { sb: number; bb: number; next: { sb: number; bb: number } | null; set: (sb: number, bb: number) => void };
   online: boolean;
   onExport?: () => void;
   onVerify?: () => void;
@@ -1541,8 +1564,83 @@ const SPEEDS: { id: Speed; label: string }[] = [
   { id: 'fast', label: 'Fast' },
 ];
 
-function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+/** Host: new blinds, from the next hand on (a hand in progress keeps its own). */
+function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['blinds']>; onDone: () => void }) {
+  const start = blinds.next ?? { sb: blinds.sb, bb: blinds.bb };
+  const [sb, setSb] = useState(moneyInput(start.sb));
+  const [bb, setBb] = useState(moneyInput(start.bb));
+  const [small, big] = [parseMoney(sb), parseMoney(bb)];
+  // It opens at the foot of a long menu: bring it into view (phones).
+  const ref = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    ref.current?.scrollIntoView({ block: 'nearest' }); // braces: an effect may return only a clean-up
+  }, []);
+  const problem = !(big >= 1)
+    ? 'Enter a big blind'
+    : !(small >= 0)
+      ? 'Enter a small blind'
+      : small > big
+        ? "The small blind can't be more than the big blind"
+        : small === blinds.sb && big === blinds.bb && !blinds.next
+          ? 'Those are the blinds now'
+          : null;
+  const double = () => {
+    setSb(moneyInput(Math.max(0, small) * 2 || blinds.sb * 2));
+    setBb(moneyInput(Math.max(0, big) * 2 || blinds.bb * 2));
+  };
+  return (
+    <form
+      ref={ref}
+      className="settings-confirm blinds-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (problem) return;
+        blinds.set(small, big);
+        onDone();
+      }}
+    >
+      <span>New blinds, from the next hand on. Everyone at the table is told.</span>
+      <div className="blinds-fields">
+        <label>
+          Small
+          <input inputMode="decimal" value={sb} onChange={(e) => setSb(e.target.value)} aria-label="Small blind in dollars" />
+        </label>
+        <label>
+          Big
+          <input inputMode="decimal" value={bb} onChange={(e) => setBb(e.target.value)} aria-label="Big blind in dollars" />
+        </label>
+        <button className="chip-btn" type="button" onClick={double}>
+          ×2
+        </button>
+      </div>
+      {problem && <small className="blinds-problem">{problem}</small>}
+      <div>
+        {blinds.next && (
+          <button
+            className="chip-btn"
+            type="button"
+            onClick={() => {
+              blinds.set(blinds.sb, blinds.bb);
+              onDone();
+            }}
+          >
+            Keep {money(blinds.sb)}/{money(blinds.bb)}
+          </button>
+        )}
+        <button className="chip-btn" type="button" onClick={onDone}>
+          Cancel
+        </button>
+        <button className="chip-btn chip-btn-primary" type="submit" disabled={!!problem}>
+          Set
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
+  const [editBlinds, setEditBlinds] = useState(false);
   const mics = useMicrophones();
   const [open, setOpen] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -1552,6 +1650,7 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
     if (!open) {
       setConfirmLeave(false);
       setConfirmEnd(false);
+      setEditBlinds(false);
       return;
     }
     const close = (e: MouseEvent | KeyboardEvent) => {
@@ -1692,6 +1791,19 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
           )}
 
           <div className="settings-divider" />
+          {blinds &&
+            (editBlinds ? (
+              <BlindsEditor blinds={blinds} onDone={() => setEditBlinds(false)} />
+            ) : (
+              <button className="settings-item settings-item-stack" role="menuitem" type="button" onClick={() => setEditBlinds(true)}>
+                <span>Change blinds</span>
+                <small>
+                  {blinds.next
+                    ? `${money(blinds.sb)}/${money(blinds.bb)} now · ${money(blinds.next.sb)}/${money(blinds.next.bb)} from the next hand`
+                    : `${money(blinds.sb)}/${money(blinds.bb)} now`}
+                </small>
+              </button>
+            ))}
           {dealNow && (
             <button
               className="settings-item settings-item-stack"

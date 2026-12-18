@@ -37,4 +37,7 @@ export function showBeforeResult(before: TableState, after: TableState): TableSt
 }
 
 /** The beat between the last cards shown and the winner being declared (normal speed). */
-export const RESULT_BEAT_MS = 1400;
+export const RESULT_BEAT_MS = 500;
+
+/** How long a player has to tap Show or Muck at a showdown (or Show after winning uncontested) before the default. */
+export const SHOWDOWN_CHOICE_MS = 3000;

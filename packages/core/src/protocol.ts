@@ -34,7 +34,7 @@ export const PROTOCOL_VERSION = 2;
  * won't play at it: two browsers applying different rules to the same moves could disagree on the
  * money. Tables made before this existed are rules 0.
  */
-export const RULES_VERSION = 4;
+export const RULES_VERSION = 5;
 
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
@@ -95,6 +95,8 @@ export interface Bodies {
   UNREADY: { hand: number };
   /** Ready check tables, host only: deal now, sitting out whoever isn't ready (at least two are). */
   DEAL_NOW: Record<string, never>;
+  /** Host only: the blinds from the next hand on (the current ones cancel a change not yet dealt). */
+  SET_BLINDS: { smallBlind: number; bigBlind: number };
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
   END: Record<string, never>;
   /** Not seated: this is the player at `seat`, on a new device. The host must allow it. */
@@ -619,6 +621,12 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       run({ type: 'REBUY', seat });
       const entry = ps.ledger[env.pub];
       if (entry) entry.bought += ps.table.seats[seat]!.stack - before;
+      return;
+    }
+    case 'SET_BLINDS': {
+      if (env.pub !== ps.host) ignore('only the host can change the blinds');
+      const b = body as unknown as Bodies['SET_BLINDS'];
+      run({ type: 'SET_BLINDS', smallBlind: Number(b.smallBlind), bigBlind: Number(b.bigBlind) });
       return;
     }
     case 'END':

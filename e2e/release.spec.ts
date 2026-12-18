@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, statSync } from 'node:fs';
 import { type Server, createServer } from 'node:http';
@@ -119,8 +120,9 @@ test('an online mental-poker game runs under the policy with no violations', asy
   await guest.context.close();
 });
 
-test('verify-cli check-deploy confirms the site serves exactly the release', () => {
-  const out = execFileSync('npm', ['run', '-s', '-w', '@fairpoker/verify-cli', 'verify', '--', 'check-deploy', site, '--manifest', join(dir, 'manifest.json')], {
+// Not execFileSync: the site is served from this process, so blocking it would leave every request unanswered.
+test('verify-cli check-deploy confirms the site serves exactly the release', async () => {
+  const { stdout: out } = await promisify(execFile)('npm', ['run', '-s', '-w', '@fairpoker/verify-cli', 'verify', '--', 'check-deploy', site, '--manifest', join(dir, 'manifest.json')], {
     cwd: root,
     encoding: 'utf8',
   });

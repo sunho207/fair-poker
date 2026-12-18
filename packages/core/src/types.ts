@@ -130,6 +130,8 @@ export interface HandResult {
 
 export interface TableState {
   config: TableConfig;
+  /** Blinds the host set for the next hand: they replace config's when it's dealt. */
+  nextBlinds?: { smallBlind: number; bigBlind: number } | null;
   /** Indexed by seat. */
   seats: (Player | null)[];
   /** Button of the last hand, or null before the first. */
@@ -147,6 +149,8 @@ export type EngineEvent =
   | { type: 'SIT_IN'; seat: number }
   /** Top a busted player back up to the starting stack (between hands). */
   | { type: 'REBUY'; seat: number }
+  /** Blinds from the next hand on (the one in progress keeps its own); the current ones cancel a change. */
+  | { type: 'SET_BLINDS'; smallBlind: number; bigBlind: number }
   | { type: 'START_HAND' }
   /** The shuffle finished: post blinds and move to dealing. */
   | { type: 'DECK_READY' }

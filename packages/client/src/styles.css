@@ -3923,3 +3923,83 @@ li.go-me {
 .flight-pile .chip {
   animation: none;
 }
+
+/* Host: change the blinds (settings menu). */
+.chip-btn-primary {
+  background: rgba(233, 185, 73, 0.16);
+  border-color: rgba(233, 185, 73, 0.5);
+}
+.chip-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.blinds-editor .blinds-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  justify-content: flex-start;
+}
+.blinds-editor label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.blinds-editor input {
+  width: 5.2em;
+  padding: 0.35em 0.5em;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.blinds-problem {
+  color: #f0a3a0;
+  font-size: 0.76rem;
+}
+
+/* Showdown: whose hand just came up (or was mucked), and who is choosing (a cooler ring than the turn's). */
+.seat-name.reveal-tag-show {
+  color: var(--gold-2);
+  font-weight: 700;
+}
+.seat-name.reveal-tag-muck {
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 700;
+}
+.reveal-glow {
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  pointer-events: none;
+  animation: reveal-glow 1.4s ease-out both;
+}
+.reveal-glow-show {
+  box-shadow: 0 0 0 2px var(--gold), 0 0 18px 4px rgba(233, 185, 73, 0.55);
+}
+.reveal-glow-muck {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+@keyframes reveal-glow {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.timer-ring-decide .timer-progress {
+  stroke: #63c7ff;
+  animation-name: timer-drain;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal-glow {
+    animation: none;
+    opacity: 0;
+  }
+}

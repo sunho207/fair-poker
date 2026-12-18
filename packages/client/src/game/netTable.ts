@@ -40,11 +40,12 @@ import {
   settle,
   verifySession,
 } from '@fairpoker/core';
-import { RESULT_BEAT_MS, riverBeforeResult, showBeforeResult } from './runout';
+import { RESULT_BEAT_MS, SHOWDOWN_CHOICE_MS, riverBeforeResult, showBeforeResult } from './runout';
 import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuffleMs } from './pacing';
 import { seatSigner } from './seatKey';
 import { cryptoWorker } from '../crypto/shuffle';
 import { loadHandKey, saveHandKey } from './handKeys';
+import { dropCheckpoint, loadCheckpoint, saveCheckpoint } from './checkpointStore';
 import { StoredVerdicts } from './verdictCache';
 import type { PreAction, TableController, TableSnapshot } from './controller';
 
@@ -201,8 +202,6 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
   return [{ result, state }, ...history].sort((x, y) => y.result.hand - x.result.hand).slice(0, 50);
 }
 
-/** How long a player has to tap Show or Muck at a showdown (or Show after winning uncontested) before the default. */
-const SHOWDOWN_CHOICE_MS = 3000;
 
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
@@ -353,8 +352,20 @@ export class NetTable implements TableController {
   private timeouts: number[] = [];
   /** Receipts sent this page (the relay echo makes them count). */
   private receiptSent = new Set<number>();
+  /** The bet a pre-selected "Call" is for. */
+  private preCallTo: number | null = null;
   /** The host's name, to take seat 0 once CREATE is in. */
   private pendingJoin: string | null = null;
+  /**
+   * Checkpoints (checkpointStore.ts): the record count this page started from (null: from the
+   * start), whether the relay's records have been seen to link onto it yet, the records stored so
+   * far, and the last hand saved.
+   */
+  restoredFrom: number | null = null;
+  private restoreUnconfirmed = false;
+  private savedSeq = 0;
+  private savedHand = -1;
+  private saving: Promise<unknown> = Promise.resolve();
 
   constructor(opts: NetOptions) {
     this.tableId = opts.tableId;
@@ -380,7 +391,8 @@ export class NetTable implements TableController {
     };
     // Load the seat key, then connect (on a later tick: a table created and dropped at once, as in
     // React's dev double mount, never dials).
-    void seatSigner().then((signer) => {
+    // Pick up from this browser's checkpoint, if it has one (only newer records are then fetched).
+    void Promise.all([seatSigner(), this.restoreCheckpoint()]).then(([signer]) => {
       this.signer = signer;
       this.pub = signer.pub;
       setTimeout(() => this.connect(), 0);
@@ -442,6 +454,8 @@ export class NetTable implements TableController {
   }
 
   setPreAction(preAction: PreAction): void {
+    // "Call" is for the bet on the screen now.
+    this.preCallTo = preAction === 'call' ? (this.snapshot.state.hand?.currentBet ?? null) : null;
     this.update({ preAction });
     this.maybePreAct();
   }
@@ -508,6 +522,10 @@ export class NetTable implements TableController {
   /** Ready check, host: deal now, sitting out whoever isn't ready. */
   dealNow(): void {
     void this.send('DEAL_NOW', {});
+  }
+
+  setBlinds(smallBlind: number, bigBlind: number): void {
+    void this.send('SET_BLINDS', { smallBlind, bigBlind });
   }
 
   rebuy(): void {
@@ -587,7 +605,8 @@ export class NetTable implements TableController {
     ws.onopen = () => {
       this.retry = 0;
       this.helloAt = localClock();
-      ws.send(JSON.stringify({ t: 'hello', pub: this.pub, since: this.session.chain.length }));
+      // Pages: a long backlog comes in parts (an older relay just sends it whole).
+      ws.send(JSON.stringify({ t: 'hello', pub: this.pub, since: this.session.chain.length, pages: true }));
     };
     ws.onmessage = (e) => {
       const f = JSON.parse(String(e.data)) as { t: string; [k: string]: unknown };
@@ -604,6 +623,10 @@ export class NetTable implements TableController {
     ws.onclose = () => {
       if (this.ws !== ws || this.destroyed) return;
       this.ws = null;
+      // What went out on this connection may never have reached the relay. After reconnecting, a wait
+      // that still names this seat is owed again: its message is resent exactly as signed (SentLog,
+      // stored hand keys), so a resend can never be a second, different answer.
+      this.dutiesDone.clear();
       this.status = 'reconnecting';
       this.refresh();
       const ms = Math.min(5000, 500 * 2 ** this.retry++);
@@ -624,7 +647,10 @@ export class NetTable implements TableController {
         const recs = f.recs as RelayRecord[];
         // Catching up: jump straight to the present, no animation.
         for (const r of recs) if (!(await this.ingest(r, false))) return;
+        // More pages to come: not live yet (nothing is owed or shown until the present).
+        if (f.more === true) return;
         this.flushQueue();
+        this.maybeCheckpoint();
         this.status = 'live';
         if (this.ps.host === null && recs.length === 0 && this.ps.lastSeq < 0) {
           if (this.create && this.relayPub) {
@@ -727,6 +753,10 @@ export class NetTable implements TableController {
       // Someone built on a record we never saw. Ask the relay for it; a conflicting record, or none, is a fork.
       r = await this.session.resolve(r.record, await this.fetch(r.base));
     }
+    if (r.kind === 'halted' && this.restoreUnconfirmed) {
+      this.abandonCheckpoint();
+      return false;
+    }
     if (r.kind === 'halted') {
       this.halt = r.halt;
       this.ws?.close(1000, 'halted');
@@ -736,6 +766,7 @@ export class NetTable implements TableController {
       return false;
     }
     if (r.kind !== 'applied') return false;
+    this.restoreUnconfirmed = false;
     const lastHand = this.ps.handRecords.at(-1)?.record.hand;
     if (lastHand !== undefined) this.verdicts.finished(lastHand);
     // Records are lower bounds on relay time when they arrive: keep the best estimate.
@@ -756,6 +787,7 @@ export class NetTable implements TableController {
     if (animate) this.enqueue(r.steps);
     this.noteChanges(before, animate);
     if (animate) this.pump();
+    if (animate) this.maybeCheckpoint();
     this.refresh();
     return true;
   }
@@ -887,6 +919,8 @@ export class NetTable implements TableController {
     if (heroMoved || state.hand?.street !== before.hand?.street || state.hand?.number !== before.hand?.number) {
       patch.preAction = null;
     }
+    // Someone raised before your turn: a pre-selected "Call" was for the old bet. Decide again.
+    if (this.snapshot.preAction === 'call' && state.hand?.currentBet !== this.preCallTo) patch.preAction = null;
     this.snapshot = { ...this.snapshot, ...patch };
     this.refresh();
   }
@@ -971,6 +1005,26 @@ export class NetTable implements TableController {
     return { ...state, hand: { ...hand, players: hand.players.map((p) => (p && p.seat === hero ? { ...p, hole: mine.cards } : p)) } };
   }
 
+  /** When the seat now choosing to show or muck (as this screen shows it) started choosing. */
+  private decidingSince: { hand: number; seat: number; at: number } | null = null;
+
+  /**
+   * The showdown choice in progress on this screen, for the ring around that player's name: their
+   * own exact 3 s for this player, and for the others 3 s from when this screen showed it was their
+   * turn to choose. None in an all-in runout (the hands are turned up anyway).
+   */
+  private decidingNow(hero: number, state: TableState): TableSnapshot['deciding'] {
+    const h = state.hand;
+    if (!h || h.phase !== 'SHOWDOWN' || h.runout || h.toAct === null) {
+      this.decidingSince = null;
+      return null;
+    }
+    const d = this.decidingSince;
+    if (!d || d.hand !== h.number || d.seat !== h.toAct) this.decidingSince = { hand: h.number, seat: h.toAct, at: Date.now() };
+    if (h.toAct === hero && this.pick && !this.pick.done) return { seat: hero, deadline: this.pick.endsAt };
+    return { seat: h.toAct, deadline: this.decidingSince!.at + SHOWDOWN_CHOICE_MS };
+  }
+
   /** Rebuild the parts of the snapshot that come from the live state. */
   private refresh(): void {
     const hero = this.mySeat() ?? -1;
@@ -978,9 +1032,10 @@ export class NetTable implements TableController {
     const w = this.ps.wait;
     const caughtUp = this.queue.length === 0;
     const turn = caughtUp && w?.kind === 'turn' ? w : null;
+    const state = this.withMine(redact(caughtUp ? this.ps.table : shown, hero), hero);
     this.snapshot = {
       ...this.snapshot,
-      state: this.withMine(redact(caughtUp ? this.ps.table : shown, hero), hero),
+      state,
       hero,
       deadline: turn ? turn.deadline - this.offset : null,
       turnMs: this.ps.table.config.turnTimerMs,
@@ -989,6 +1044,7 @@ export class NetTable implements TableController {
       online: this.info(),
       notices: this.notices,
       notice: this.liveNotice,
+      deciding: this.decidingNow(hero, state),
       showdown:
         this.pick && !this.pick.done && this.ps.wait?.kind === 'show' && this.ps.wait.key === this.pick.key
           ? { suggest: this.pick.suggest, canWin: this.pick.canWin, endsAt: this.pick.endsAt }
@@ -1082,6 +1138,63 @@ export class NetTable implements TableController {
     }
   }
 
+  /** Before connecting: take up this browser's checkpoint of the table, if it holds together. */
+  private async restoreCheckpoint(): Promise<void> {
+    const saved = await loadCheckpoint(this.tableId);
+    if (!saved || this.destroyed) return;
+    if (!this.session.restore(saved.cp, saved.records)) {
+      void dropCheckpoint(this.tableId);
+      return;
+    }
+    this.restoredFrom = this.savedSeq = saved.cp.seq;
+    this.restoreUnconfirmed = true;
+    this.savedHand = this.ps.handRecords.at(-1)?.record.hand ?? -1;
+    this.notices = saved.notices;
+    this.snapshot = { ...this.snapshot, state: this.ps.table, history: saved.history };
+    this.refresh();
+  }
+
+  /**
+   * The relay's records don't fit the checkpoint (the relay's history differs from this browser's
+   * copy, or the copy is off): don't trust the copy. Forget it and replay from the start, which
+   * checks everything; if the relay really is at fault, that replay halts on it.
+   */
+  private abandonCheckpoint(): void {
+    console.warn('[table] the checkpoint does not fit the relay\'s records: replaying from the start');
+    void dropCheckpoint(this.tableId);
+    this.session = new TableSession(this.tableId, cryptoWorker(), this.verdicts);
+    this.restoredFrom = null;
+    this.restoreUnconfirmed = false;
+    this.savedSeq = 0;
+    this.savedHand = -1;
+    this.notices = [];
+    this.pendingNotices = [];
+    this.queue = [];
+    this.snapshot = { ...this.snapshot, state: this.ps.table, history: [] };
+    this.ws?.close();
+  }
+
+  /** After a hand is over: save a checkpoint (in the background), once per hand. */
+  private maybeCheckpoint(): void {
+    const hand = this.ps.handRecords.at(-1)?.record.hand;
+    if (hand === undefined || hand === this.savedHand) return;
+    const cp = this.session.checkpoint();
+    if (!cp) return;
+    this.savedHand = hand;
+    // The history and notices as they will be once this screen has caught up with the hand.
+    const t = this.ps.table;
+    const history = t.hand?.phase === 'COMPLETE' && t.hand.result ? withHand(this.snapshot.history, t) : this.snapshot.history;
+    let notices = this.notices;
+    for (const p of this.pendingNotices) {
+      const first = (notices.at(-1)?.id ?? 0) + 1;
+      notices = [...notices, ...p.notices.map((notice, i) => ({ id: first + i, hand: p.hand, notice }))].slice(-200);
+    }
+    const records = this.session.chain.records;
+    this.saving = this.saving.then(async () => {
+      if (await saveCheckpoint(this.tableId, cp, records, this.savedSeq, history, notices)) this.savedSeq = Math.max(this.savedSeq, cp.seq);
+    });
+  }
+
   /**
    * Mental poker: what this browser owes the table right now, done once per decision. The hand
    * key at deal time; a shuffle pass on its turn; reveal tokens for the positions it owes (after
@@ -1125,16 +1238,16 @@ export class NetTable implements TableController {
           key = { secret: k.secret, public: k.public, proof: k.proof };
           saveHandKey(this.tableId, handNo, key);
         }
-        this.dutiesDone.add(duty);
-        void this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo);
+        if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo)) this.dutiesDone.add(duty);
       } else if (w.kind === 'pass' && w.seat === seat && mh) {
-        this.dutiesDone.add(duty);
-        // The SentLog resends a pass made before a reload; only make one if there is none.
+        // The SentLog resends a pass made before (a reload, a lost connection); only make one if there is none.
+        let sent: boolean;
         if (!this.sent.has(`SHUFFLE|${w.anchorHash}`)) {
           const h = await runner.sealed(mh.hand);
           const pass = await cw.shuffle(h);
-          await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
-        } else await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
+          sent = await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
+        } else sent = await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
+        if (sent) this.dutiesDone.add(duty);
       } else if ((w.kind === 'shares' && w.owed[seat]) || (w.kind === 'show' && w.seat === seat)) {
         if (!mh) return;
         const positions = w.kind === 'shares' ? w.owed[seat]! : w.positions;
@@ -1142,13 +1255,13 @@ export class NetTable implements TableController {
         // At the showdown, the player shows or mucks: their tap, or after a moment the default.
         const choice = w.kind === 'show' && !resend ? this.showdownChoice(w.key, seat) : 'show';
         if (choice === null) return;
-        this.dutiesDone.add(duty);
         if (resend) {
-          await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand); // resends what was signed
+          // Resends what was signed (a share, or a muck).
+          if (await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
           return;
         }
         if (w.kind === 'show' && choice === 'muck') {
-          await this.send('MUCK', {}, w.anchorHash, mh.hand);
+          if (await this.send('MUCK', {}, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
           return;
         }
         const key = loadHandKey(this.tableId, mh.hand);
@@ -1160,7 +1273,7 @@ export class NetTable implements TableController {
           const t = await cw.revealToken(h, position, key.secret, player);
           tokens.push({ position, token: b64url(t.token), proof: b64url(t.proof) });
         }
-        await this.send('SHARE', { tokens }, w.anchorHash, mh.hand);
+        if (await this.send('SHARE', { tokens }, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
       }
     } catch (e) {
       console.warn('[table] crypto duty failed:', e);
@@ -1282,9 +1395,13 @@ export class NetTable implements TableController {
           ? legal.canCheck
             ? { kind: 'check' }
             : null
-          : legal.canCheck
-            ? { kind: 'check' }
-            : { kind: 'call' };
+          : pre === 'call'
+            ? legal.currentBet === this.preCallTo && !legal.canCheck
+              ? { kind: 'call' }
+              : null
+            : legal.canCheck
+              ? { kind: 'check' }
+              : { kind: 'call' };
     if (!action) return;
     this.preTimer = setTimeout(() => {
       this.preTimer = null;

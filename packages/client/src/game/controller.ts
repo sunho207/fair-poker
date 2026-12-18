@@ -3,7 +3,11 @@ import type { OnlineInfo } from './netTable';
 
 /** What the table screen talks to: an online mental poker table (`NetTable`). */
 
-export type PreAction = 'check-fold' | 'check' | 'call-any' | null;
+/**
+ * A move chosen before your turn. 'call' calls the bet as it stood when it was chosen and is
+ * dropped if the bet changes (a raise comes first); 'call-any' calls whatever it has become.
+ */
+export type PreAction = 'check-fold' | 'check' | 'call' | 'call-any' | null;
 
 export interface TableSnapshot {
   state: TableState;
@@ -28,6 +32,8 @@ export interface TableSnapshot {
   notice?: { id: number; notices: TableNotice[] } | null;
   /** This player's turn to show or muck at a showdown: what happens at `endsAt` (epoch ms) unless they choose. */
   showdown?: { suggest: 'show' | 'muck'; canWin: boolean; endsAt: number } | null;
+  /** Whoever is choosing to show or muck right now (on this screen), and when their 3 s run out (epoch ms). */
+  deciding?: { seat: number; deadline: number } | null;
   /** This player won a hand everyone else folded to: they may show their cards until `endsAt`. */
   showOffer?: { hand: number; endsAt: number } | null;
 }
@@ -54,6 +60,8 @@ export interface TableController {
   unready?(): void;
   /** Ready check tables: say ready by itself after every hand (or stop). */
   setAutoReady?(on: boolean): void;
+  /** Host: the blinds from the next hand on (the current ones call a change off). */
+  setBlinds?(smallBlind: number, bigBlind: number): void;
   /** Host: end the game (a hand in progress is played out first). */
   endGame?(): void;
   /** On a new device: ask the host to move this seat here. */

@@ -118,6 +118,31 @@ export class Chain {
     return this.hashes[seq];
   }
 
+  /**
+   * Take back this browser's own saved copy of the chain (a checkpoint) without checking signatures
+   * again: they were checked when the records first arrived. The hash links are checked (cheap: a
+   * damaged or partial copy is refused), and the relay key comes from the copy's own CREATE, as in
+   * `append`. Only on an empty chain. False if the copy doesn't hold together.
+   */
+  restore(records: readonly RelayRecord[]): boolean {
+    if (this.records.length || !records.length) return false;
+    const first = records[0]!;
+    const pub = (first.env?.body as { relayPub?: unknown } | undefined)?.relayPub;
+    if (first.kind !== 'env' || first.env?.type !== 'CREATE' || typeof pub !== 'string') return false;
+    const hashes: string[] = [];
+    for (const [i, rec] of records.entries()) {
+      if (rec?.seq !== i || rec.table !== this.table || rec.prev !== (hashes[i - 1] ?? '')) return false;
+      hashes.push(recordHash(rec));
+    }
+    this.relayPub = pub;
+    for (const [i, rec] of records.entries()) {
+      this.records.push(rec);
+      this.hashes.push(hashes[i]!);
+      this.index.set(hashes[i]!, i);
+    }
+    return true;
+  }
+
   private halt(reason: string, ...evidence: unknown[]): { halt: Halt } {
     return { halt: { reason, relayPub: this.relayPub, evidence } };
   }

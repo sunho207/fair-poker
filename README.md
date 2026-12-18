@@ -76,10 +76,14 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 3. **Blinds and hole cards.** Once every pass is in, the blinds are posted. For each player's two hole cards, every *other* player sends a reveal token with its proof. The owner opens their cards privately with their own token, which they never send. No hole card ever appears in the shared state.
 4. **Betting** works as in any no-limit hold'em game.
 5. **The board.** For each street, every player still at the table sends their tokens for the next cards, and the cards open for everyone. A player who folds sends their tokens for every board card still to come at once (`FOLD_SHARES`), so they owe nothing more that hand and can close the app. This gives nothing away: a card still opens only when every player's token for it is in.
-6. **Showdown.** In turn (the last to bet or raise first), each player still in shows, by sending their own tokens for their hole cards, or mucks. Each gets **Show** and **Muck** for 3 seconds; if they don't tap, the hand is shown. Hiding it takes a tap on **Muck**, and mucking a hand that could still win or split a pot (a better hand shown by a short all-in decides only the pots that player is in) asks first. A hand that isn't shown can't win. The winner is declared only once every hand is shown or mucked, a beat after the last. In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
+6. **Showdown.** In turn (the last to bet or raise first), each player still in shows, by sending their own tokens for their hole cards, or mucks. Each gets **Show** and **Muck** for 3 seconds, with a blue ring around their name for everyone to see; if they don't tap, the hand is shown. As each hand comes up (or is mucked), that player's name line says **Shows** (or **Mucks**) for a moment and their plate glows. Hiding it takes a tap on **Muck**, and mucking a hand that could still win or split a pot (a better hand shown by a short all-in decides only the pots that player is in) asks first. A hand that isn't shown can't win. The winner is declared only once every hand is shown or mucked, half a second after the last. In an all-in runout, every hand still in is turned face up before the rest of the board is dealt.
 7. **Won without a showdown.** When everyone else folds, the winner may show their cards anyway (`SHOW_CARDS`, their own tokens with proofs, before the next hand starts). They're hidden unless the winner taps **Show cards** within 3 seconds. No chips move.
 
 Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand. After folding, once the board tokens are sent, it doesn't ask.
+
+A message this browser owes (its hand key, shuffle pass, tokens or muck) counts as sent only once it has gone out, and after a dropped connection it is sent again, exactly as signed, if the table is still waiting for it: a pass sent into a dying connection (a phone switching networks or apps) would otherwise never arrive, and the 30 s deadline would void the hand.
+
+**Checkpoints.** After each hand, the browser saves the records it has checked and its state between hands in IndexedDB (`client/src/game/checkpointStore.ts`). A reload picks up from there and asks the relay only for newer records, instead of replaying the whole night (several seconds by hand 100 on a laptop; longer on a tablet). The checkpoint is only that browser's own view: the other players check everything themselves, and **Verify session** re-checks every record from scratch. It's refused (and the browser replays from the start) if its records don't hash-link, belong to another table, rules or app build, or if the relay's next record doesn't link onto it.
 
 ## Records and the chain
 
@@ -127,7 +131,8 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 - **New device:** a player back on another device or browser (without their seat key) taps **Already playing on another device?**, then their own name. The host is asked, and only the host can **Allow** it, since anyone with the link could tap a name. The seat, its chips and its buy-ins then belong to the new device's key, and the old key is no longer seated. A seat in the hand in progress moves only after that hand, because the old device holds that hand's keys. The host's own seat can't move.
 - **Ready check** (if chosen): after each hand, every player who'd be dealt in presses **I'm ready**; pressing it again (**Ready ✓**) takes it back, until the hand is dealt. Once two are ready, the host can **deal without** the rest (beside the buttons, or **Deal now** in the table menu); they're sat out until they sit back in. Between hands, a badge on each player's avatar shows who is ready (✓) and who isn't yet (…). **Auto ready** (beside the button, and in the table menu) says ready by itself after every hand, once that player's screen has shown the result for at least 3 seconds; it's kept per table in that browser, and can be turned off at any time.
 - **During the game:** sit out and back in, rebuy up to the buy-in when below it, or leave (at the end of the hand). What each other player does (bets, raises, calls, checks, folds, all-in) pops up at their seat for a moment, with the amount. Bets are tossed from the player straight out onto their bet (yours straight up); when a round ends, each bet slides into the middle as the same chips, and the pot keeps them as they were bet.
-- **Everyone is told** when someone joins, rebuys, will leave after the hand, leaves (and with how much) or moves to a new device: a notice for a few seconds (once that screen has shown everything before it, so it never gives away a hand's result while the cards are still being dealt; notices close together are shown together), and a line between hands in the hand history. Every browser works these out from the same records (`core/src/notices.ts`). The history also keeps the hands that finished while the page was closed, and rebuilds itself after a reload.
+- **Blinds** (host): **Change blinds** in the table menu sets new blinds (with a **×2** shortcut) as the night goes on. They apply from the next hand dealt; a hand in progress keeps its own. Until then the host can change them again, or **Keep** the current ones. The menu's table line shows what's coming (*Blinds 10¢/25¢ → 20¢/50¢ next hand*).
+- **Everyone is told** when someone joins, rebuys, will leave after the hand, leaves (and with how much), moves to a new device, or the blinds change (when they're set, and again when they apply): a notice for a few seconds (once that screen has shown everything before it, so it never gives away a hand's result while the cards are still being dealt; notices close together are shown together), and a line between hands in the hand history. Every browser works these out from the same records (`core/src/notices.ts`). The history also keeps the hands that finished while the page was closed, and rebuilds itself after a reload.
 - **End game** (host): a hand in progress is played out, then no more are dealt. Every player sees the results (bought in, ended with, net), the fewest payments that settle everyone up, and their own browser's verification of the whole game.
 - **Continue elsewhere:** **Export session** saves the full history. **Resume from a session file** starts a new table from its last hand record: players who sit down with the same browser get their stacks back. Those stacks count as their buy-in at the new table, so its results cover only what's played there. Settle the first table's results (at its end, or **Results so far** at a halt) as well.
 - **Versions:** each table records the rules it's played under (`RULES_VERSION` in `core/src/protocol.ts`, raised whenever what a record means for the chips changes). A page with other rules won't play at that table: an older page is told to reload, and a table made by an older version can be watched but not played.
@@ -150,6 +155,7 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 | `READY` | seated player | the hand number it's ready for |
 | `UNREADY` | seated player | the hand number it's no longer ready for |
 | `DEAL_NOW` | host | — |
+| `SET_BLINDS` | host | small blind, big blind (from the next hand; the current ones call a change off) |
 | `END` | host | — |
 | `MOVE_SEAT` | not seated | the seat that is theirs, on this new device |
 | `ANSWER_MOVE` | host | the asking key, allow or refuse |
@@ -161,13 +167,15 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 
 | Direction | Frame | Purpose |
 |---|---|---|
-| browser → relay | `hello { pub, since }` | identify, and receive every record after `since` |
+| browser → relay | `hello { pub, since, pages }` | identify, and receive every record after `since` (in pages of about 1 MiB if `pages`, each `backlog` saying whether `more` follow) |
 | browser → relay | `env { env }` | submit an envelope |
 | browser → relay | `tick` | ask for a tick record |
 | browser → relay | `get { hash }` | fetch a record by hash (fork checks) |
 | relay → browser | `welcome`, `backlog`, `rec`, `got`, `reject`, `presence` | relay key and time, catch-up, new records, answers, who's online |
 
-The relay checks only structure: valid JSON under 64 KB, the player's signature, the table and hand, and that `base` names one of the table's records. It never judges game rules (that would let it censor), and every accepted envelope becomes the next record. It accepts at most 20 envelopes a second per connection, stores each table's records until the table has been idle for 30 days, and accepts connections only from the site's origin (and localhost). `GET /stt-token` hands out single-use voice transcription tokens ([below](#voice-commands)).
+The relay checks only structure: valid JSON under 64 KB, the player's signature, the table and hand, and that `base` names one of the table's records. It never judges game rules (that would let it censor), and every accepted envelope becomes the next record. It accepts at most 20 envelopes a second per connection, stores each table's records until the table has been idle for 30 days, and accepts connections only from the site's origin (and localhost). Records live in the Durable Object's storage, each with its hash; in memory the relay keeps only the hashes and the last record, so a long night doesn't grow it, and catching up is read from storage a page at a time.
+
+**Archive.** With an R2 bucket bound (`ARCHIVE`; `wrangler r2 bucket create fairpoker-archive`), every table is kept as `sessions/<date>/<table name>.json` (`-2`, `-3`… for another table of that name that day), the same file as **Export session**. While it plays, new records go in small part files beside it each minute; once it has been quiet for 10 minutes (and before an idle table is forgotten), the whole file is built from storage and the parts are removed. Nobody reads it back: it's the owner's copy in the Cloudflare dashboard. `GET /stt-token` hands out single-use voice transcription tokens ([below](#voice-commands)).
 
 ## Verifying a game
 
@@ -194,7 +202,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   ```
 
   Scripts, styles, workers and WebAssembly load only from the site itself. Connections go only to the site, the relay and the transcription service.
-- **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.0.8*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
+- **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.1.0*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
 - **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
 - **Hosting:** the site is served by GitHub Pages and the relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
 
@@ -204,7 +212,7 @@ Turn on the 🎤 beside the bet amount, or hold **Space** on your turn (push-to-
 
 The browser asks for the microphone only when you turn the mic on or hold Space. Speech is transcribed by ElevenLabs: the relay holds the API key as a secret and hands out single-use tokens to the site's origin, at most 6 a minute per visitor. Without a token, the browser's own speech recognition is used.
 
-Keyboard: **F** fold, **C** check/call, **R** bet/raise, **↑/↓** size, **Enter** confirm, **H** history, **S** sit out / back in, **M** mic. While waiting for your turn, **F**, **C** and **A** pre-select fold, check/call and call any.
+Keyboard: **F** fold, **C** check/call, **R** bet/raise, **↑/↓** size, **Enter** confirm, **H** history, **S** sit out / back in, **M** mic. While waiting for your turn, **F**, **C** and **A** pre-select fold, check/call and call any. A pre-selected **Call** is for the bet shown when you chose it: if someone raises first, it's cleared and you decide again.
 
 ## Development
 
@@ -218,6 +226,8 @@ npm run e2e        # real browsers against the local relay (`npx playwright inst
 npm run sim        # 100k random engine hands: chip conservation and determinism
 npm run typecheck
 ```
+
+The local relay sends catch-up in small pages (20 KB) and builds the archive file after 20 quiet seconds (local R2), so `npm run e2e` exercises both; deployed, it's 1 MiB and 10 minutes.
 
 For voice in development, put `ELEVENLABS_API_KEY` in `packages/client/.env.local` (never committed). The dev server exchanges it for single-use tokens at `/api/stt-token`.
 
