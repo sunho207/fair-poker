@@ -75,9 +75,11 @@ test('at a showdown everyone gets Show or Muck for 3 seconds, untouched hands ar
   expect(confirmed).toBe(true);
   // Untouched, every hand is shown.
   expect([...new Set(seen)]).toEqual(['Showing']);
-  // Every screen agrees, and nobody tapped anything.
-  const finals = await Promise.all(pages.map(onScreen));
-  for (const f of finals) expect(JSON.stringify(f!.players.map((p) => p?.shown ?? null))).toBe(JSON.stringify(finals[0]!.players.map((p) => p?.shown ?? null)));
+  // Every screen agrees (once each has caught up: a slow one may be a moment behind), and nobody tapped anything.
+  await expect(async () => {
+    const finals = await Promise.all(pages.map(onScreen));
+    for (const f of finals) expect(JSON.stringify(f!.players.map((p) => p?.shown ?? null))).toBe(JSON.stringify(finals[0]!.players.map((p) => p?.shown ?? null)));
+  }).toPass({ timeout: 15_000 });
   for (const p of ps) await p.context.close();
 });
 

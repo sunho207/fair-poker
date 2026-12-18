@@ -41,3 +41,11 @@ jobs:
       - run: npm run build
       - name: The committed pkg is what the source builds
         run: git diff --exit-code --stat -- pkg
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-build
+          path: |
+            packages/shuffle-wasm/pkg/
+            packages/shuffle-wasm/target/wasm32-unknown-unknown/release/fairpoker_shuffle.wasm
+          retention-days: 7
