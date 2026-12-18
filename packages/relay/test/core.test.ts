@@ -93,3 +93,21 @@ describe('relay core', () => {
     expect(parseFrame(JSON.stringify({ t: 'get', hash: 'abc' }))).toEqual({ t: 'get', hash: 'abc' });
   });
 });
+
+describe('archiveName', () => {
+  it('starts with the table name', async () => {
+    const { archiveName } = await import('../src/core');
+    const core = await relay();
+    const host = await newSigner();
+    await core.accept(await env(host, 'CREATE', { name: 'Friday Night Poker!', config: DEFAULT_CONFIG, relayPub: core.relayPub, cards: 'mental' }, ''));
+    expect(archiveName(core.records, 't')).toBe('friday-night-poker');
+  });
+
+
+  it('falls back to the default table name', async () => {
+    const { archiveName } = await import('../src/core');
+    const core = await relay();
+    await core.accept(await env(await newSigner(), 'CREATE', { name: '', config: DEFAULT_CONFIG, relayPub: core.relayPub, cards: 'mental' }, ''));
+    expect(archiveName(core.records, 't')).toBe('poker-night');
+  });
+});

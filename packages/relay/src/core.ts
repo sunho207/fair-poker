@@ -170,3 +170,20 @@ export class RelayCore {
     return run;
   }
 }
+
+/** The archive's file name for a session: the table's name as a lower-case slug (friday-night). */
+export function archiveName(records: readonly RelayRecord[], tableId: string): string {
+  const create = records[0]?.env?.type === 'CREATE' ? records[0].env : undefined;
+  // The default matches the rules' (a CREATE without a name is "Poker night").
+  return slugify(String((create?.body as { name?: unknown })?.name ?? '').slice(0, 40) || 'Poker night') || tableId;
+}
+
+/** Lower case, accents dropped, anything but letters and digits (any script) turned into dashes. */
+function slugify(name: string): string {
+  return name
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+}

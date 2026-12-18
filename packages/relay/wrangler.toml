@@ -23,3 +23,9 @@ ALLOWED_ORIGINS = "https://sunho207.github.io"
 name = "STT_LIMIT"
 namespace_id = "1001"
 simple = { limit = 6, period = 60 }
+
+# Archive: every table's session is kept here (sessions/<date>/<table>.json). Create the bucket once:
+#   wrangler r2 bucket create fairpoker-archive
+[[r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "fairpoker-archive"
