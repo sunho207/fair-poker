@@ -234,3 +234,11 @@ For voice in development, put `ELEVENLABS_API_KEY` in `packages/client/.env.loca
 The shuffle module's build (`packages/shuffle-wasm/pkg`) is committed, so Rust is needed only to rebuild it: `npm run build -w @fairpoker/shuffle-wasm` (toolchain in `rust-toolchain.toml`, plus `cargo install wasm-bindgen-cli --version 0.2.130`). The build remaps source paths, so the binary carries no machine-specific paths. `npm run vectors -w @fairpoker/shuffle-wasm` regenerates the test vectors; doing so makes builds before and after incompatible.
 
 `/crypto-check.html` on the dev server checks the test vectors in the browser's crypto worker, and `/bench.html` times the full shuffle flow on any device.
+
+### Continuous integration
+
+GitHub Actions (`.github/workflows`) runs on every pull request; nothing in CI deploys.
+
+- **CI** (`ci.yml`): typecheck and unit tests, then a quick set of browser tests: the crypto worker in Chrome, Firefox and WebKit, and the faster game tests, against the local relay.
+- **Browser tests (full)** (`e2e-full.yml`): the whole suite, about an hour. Nightly on `main`, by hand from the Actions tab, or on a pull request labelled `full-e2e`.
+- **Shuffle WASM** (`wasm.yml`): when `packages/shuffle-wasm` changes, the Rust tests, then a rebuild that must match the committed `pkg` byte for byte.

@@ -1,0 +1,59 @@
+# Every pull request (and main): typecheck, unit tests, then a quick set of browser tests.
+# The whole browser suite (about an hour) is in e2e-full.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Typecheck and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  e2e-quick:
+    name: Browser tests (quick set)
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # Chrome for the game tests; Chromium, Firefox and WebKit (iOS Safari's engine) for the crypto worker.
+      - run: npx playwright install --with-deps chrome chromium firefox webkit
+      # The local relay (wrangler dev, with local Durable Objects and R2) and the client dev server
+      # are started by playwright.config.ts. A file named here that a branch doesn't have is skipped.
+      - name: Run the quick set
+        run: >
+          npx playwright test
+          e2e/crypto.spec.ts e2e/shuffle.spec.ts e2e/notices.spec.ts e2e/moveSeat.spec.ts
+          e2e/blinds.spec.ts e2e/preActions.spec.ts e2e/lostShuffle.spec.ts e2e/checkpoint.spec.ts
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-quick-results
+          path: test-results/
+          retention-days: 7

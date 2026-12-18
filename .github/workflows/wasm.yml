@@ -1,0 +1,43 @@
+# When the shuffle (Rust) changes: run its tests, rebuild the WebAssembly, and check it is byte for byte
+# the committed packages/shuffle-wasm/pkg. Anyone can rebuild it and get the same bytes the site serves.
+name: Shuffle WASM
+
+on:
+  pull_request:
+    paths:
+      - packages/shuffle-wasm/**
+      - .github/workflows/wasm.yml
+  push:
+    branches: [main]
+    paths:
+      - packages/shuffle-wasm/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: Rust tests and a reproducible WASM build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/shuffle-wasm
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the compiler and the wasm32 target; rustup installs them on first use.
+      - run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen
+            ~/.cargo/registry
+            packages/shuffle-wasm/target
+          key: wasm-${{ hashFiles('packages/shuffle-wasm/Cargo.lock', 'packages/shuffle-wasm/rust-toolchain.toml') }}
+      # The same wasm-bindgen as Cargo.lock's wasm-bindgen crate.
+      - run: wasm-bindgen --version | grep -q 0.2.130 || cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: cargo test --release
+      - run: npm run build
+      - name: The committed pkg is what the source builds
+        run: git diff --exit-code --stat -- pkg
