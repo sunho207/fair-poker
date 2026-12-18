@@ -28,7 +28,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # GitHub's runners are slower than a laptop: the crypto-heavy tests need more than Vitest's default 5 s.
+      - run: npm test --workspaces --if-present -- --testTimeout=120000
 
   e2e-quick:
     name: Browser tests (quick set)
