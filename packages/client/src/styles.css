@@ -3883,3 +3883,43 @@ li.go-me {
   opacity: 0.5;
   cursor: default;
 }
+
+/* A bet is centred on its chips, with the amount hanging off to their right: the amount counts up as
+   a bet lands, and it mustn't push the chips sideways (they'd no longer be where they were tossed). */
+.bet .chipstack {
+  position: relative;
+}
+.bet .chip-amount {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  margin-left: 6px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+/* A bet swept into the middle: its pile slides over as one, along the felt (no toss). It's there from
+   the start (the bet on the felt is gone by then), so a call tossed onto it first lands on it. */
+.flight-pile {
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  animation-name: sweep-line;
+  animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
+}
+@keyframes sweep-line {
+  0% {
+    translate: 0 0;
+    opacity: 1;
+  }
+  94% {
+    opacity: 1;
+  }
+  100% {
+    translate: var(--dx) var(--dy);
+    opacity: 0;
+  }
+}
+.flight-pile .chip {
+  animation: none;
+}

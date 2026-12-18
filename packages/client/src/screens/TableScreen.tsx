@@ -23,11 +23,12 @@ import {
   potTotal,
 } from '@fairpoker/core';
 import { ActionBar, Dock, DockStatus, PreActions } from '../components/ActionBar';
-import { Chip, ChipStack, breakdown } from '../components/Chips';
+import { Chip, ChipPile, ChipStack, breakdown } from '../components/Chips';
 import { HandLog, resultLines } from '../components/HandLog';
 import { Invite, InviteSheet } from '../components/Invite';
 import { BuildBadge } from '../components/BuildBadge';
 import { noticeText } from '../game/noticeText';
+import { potChips, sweptBets } from '../game/potChips';
 import { Verification } from '../components/Verification';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
@@ -240,6 +241,8 @@ interface Flight {
   duration: number;
   /** All-in: the whole stack is pushed across the felt in columns rather than tossed. */
   push?: boolean;
+  /** A bet swept into the middle: its pile, chip for chip, slides over as one. */
+  pile?: boolean;
 }
 
 /** A spray of gold sparks, in % of the felt. */
@@ -290,6 +293,36 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
   const feltRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLDivElement>(null);
+  /**
+   * Where each player's chip pile sits relative to their name plate (px): their bet is drawn that much
+   * to the same side, straight out in front of the chips, so a toss from the pile goes straight to it.
+   */
+  const [pileOffsets, setPileOffsets] = useState<Record<number, { x: number; y: number }>>({});
+  /**
+   * How far a seat's bet is drawn to the side of its usual spot: in line with its chip pile (sideways
+   * only). Always for you (so your chips go straight up); for others not on a phone, where the seats
+   * along the sides keep their piles beside or below them and a shifted bet would land on yours.
+   */
+  const betShift = (seat: number) => (seat === hero || !portrait ? (pileOffsets[seat]?.x ?? 0) : 0);
+  useLayoutEffect(() => {
+    const felt = feltRef.current;
+    if (!felt) return;
+    const next: Record<number, { x: number; y: number }> = {};
+    for (const el of felt.querySelectorAll<HTMLElement>('[data-seat]')) {
+      const plate = el.querySelector('.seat-plate')?.getBoundingClientRect();
+      const pile = el.querySelector('.seat-chips')?.getBoundingClientRect();
+      if (!plate || !pile || !pile.width) continue;
+      next[Number(el.dataset.seat)] = {
+        x: Math.round(pile.left + pile.width / 2 - (plate.left + plate.width / 2)),
+        y: Math.round(pile.top + pile.height / 2 - (plate.top + plate.height / 2)),
+      };
+    }
+    // Only when something moved (a pile appeared or went, the layout changed): no render loop.
+    const same =
+      Object.keys(next).length === Object.keys(pileOffsets).length &&
+      Object.entries(next).every(([k, v]) => pileOffsets[Number(k)] && Math.abs(pileOffsets[Number(k)]!.x - v.x) <= 2 && Math.abs(pileOffsets[Number(k)]!.y - v.y) <= 2);
+    if (!same) setPileOffsets(next);
+  });
   const deckRef = useRef<HTMLDivElement>(null);
   const pileRef = useRef<HTMLDivElement>(null);
   const [deckAt, setDeckAt] = useState(DECK_GUESS);
@@ -441,14 +474,23 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
       const potNow = centre(potRef.current.querySelector('.chip-pile'));
       if (potNow) chipSpots.current.pot = potNow;
       for (const el of feltEl.querySelectorAll<HTMLElement>('[data-bet]')) {
-        const at = centre(el.querySelector('.chip-pile'));
-        if (at) chipSpots.current.bets.set(Number(el.dataset.bet), at);
+        // The chips' centre within the bet (chips, then the amount): measured from the layout, so it
+        // holds while the bet pops in (scaled from nothing about its own centre).
+        const r = el.getBoundingClientRect();
+        const pile = el.querySelector<HTMLElement>('.chip-pile');
+        if (!pile || !el.offsetWidth) continue;
+        const ox = pile.offsetLeft + pile.offsetWidth / 2 - el.offsetWidth / 2;
+        const oy = pile.offsetTop + pile.offsetHeight / 2 - el.offsetHeight / 2;
+        chipSpots.current.bets.set(Number(el.dataset.bet), {
+          x: ((r.left + r.width / 2 + ox - f.left) / f.width) * 100,
+          y: ((r.top + r.height / 2 + oy - f.top) / f.height) * 100,
+        });
       }
       const pot = potNow ?? chipSpots.current.pot ?? centre(potRef.current) ?? { x: 50, y: 40 };
       /** The chips of a seat's bet (drawn now, or where they were last drawn). */
       const betSpot = (seat: number) => {
         const pos = layout(seat, hero, n, portrait, aspect);
-        return chipSpots.current.bets.get(seat) ?? { x: pos.betX, y: pos.betY };
+        return chipSpots.current.bets.get(seat) ?? { x: pos.betX + (betShift(seat) / f.width) * 100, y: pos.betY };
       };
       const out: Flight[] = [];
       const fly = (
@@ -458,16 +500,19 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         delay: number,
         duration: number,
         push = false,
+        pile = false,
       ) =>
         out.push({
           id: flightId++,
           from,
           dx: ((to.x - from.x) / 100) * f.width,
           dy: ((to.y - from.y) / 100) * f.height,
-          chips: breakdown(amount).slice(0, push ? 24 : 8),
+          // A swept bet keeps every chip it was drawn with; a toss is a handful of them.
+          chips: pile ? breakdown(amount) : breakdown(amount).slice(0, push ? 24 : 8),
           delay,
           duration,
           ...(push ? { push } : {}),
+          ...(pile ? { pile } : {}),
         });
       const seatEl = (seat: number) => feltEl.querySelector(`[data-seat="${seat}"] .seat-plate`);
       // Where a player's own chips sit on the felt; their name plate if their pile isn't drawn
@@ -477,7 +522,9 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         return centre(feltEl.querySelector(`[data-seat="${seat}"] .seat-chips`)) ?? centre(seatEl(seat)) ?? { x: pos.x, y: pos.y };
       };
 
-      // A bet or blind: chips are tossed from the seat to its bet spot.
+      // A bet or blind: chips are tossed from the player's chip pile, straight out onto their bet (drawn
+      // in front of the pile: see pileOffsets). Yours go straight up.
+      const tossFrom = (seat: number) => stackSpot(seat);
       for (const x of h.players) {
         if (!x) continue;
         const before = isNewHand ? 0 : (ph?.players[x.seat]?.streetBet ?? 0);
@@ -485,11 +532,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           // All in: the whole stack is pushed forward, slowly, in columns.
           const allInNow = x.allIn && !ph?.players[x.seat]?.allIn && !isNewHand;
           if (allInNow) {
-            fly(stackSpot(x.seat), betSpot(x.seat), x.streetBet - before, 0, 820, true);
+            fly(tossFrom(x.seat), betSpot(x.seat), x.streetBet - before, 0, 820, true);
             play('chip', 60);
             play('chip', 260);
             play('chip', 520);
-          } else fly(stackSpot(x.seat), betSpot(x.seat), x.streetBet - before, 0, 340);
+          } else fly(tossFrom(x.seat), betSpot(x.seat), x.streetBet - before, 0, 340);
         }
       }
 
@@ -499,7 +546,20 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         const streetClosed = betsOut.length > 0 && h.players.every((x) => !x || x.streetBet === 0);
         // The street is over: every bet slides into the middle.
         if (streetClosed || (justCompleted && betsOut.length > 0)) {
-          for (const b of betsOut) fly(betSpot(b.seat), pot, b.streetBet, 0, 420);
+          // Each bet slides into the middle as the same pile of chips, not changed for others: as it
+          // finally stood (the call that ends a round comes in the same step as the sweep).
+          const swept = streetClosed ? sweptBets(h) : new Map<number, number>();
+          // The call that ended the round came with the sweep: toss it onto its bet first, then sweep.
+          let sweepAt = 0;
+          for (const [seat, amount] of swept) {
+            const shown = ph.players[seat]?.streetBet ?? 0;
+            if (amount > shown) {
+              fly(tossFrom(seat), betSpot(seat), amount - shown, 0, 340);
+              sweepAt = 380;
+            }
+          }
+          if (swept.size) for (const [seat, amount] of swept) fly(betSpot(seat), pot, amount, sweepAt, 420, false, true);
+          else for (const b of betsOut) fly(betSpot(b.seat), pot, b.streetBet, 0, 420, false, true);
           chipSpots.current.bets.clear();
           play('chip', 120);
           bump(potRef.current, 470);
@@ -955,7 +1015,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                 <div className="pot-row" ref={potRef}>
                   {middlePot > 0 && (
                     <div className="pot" key={hand?.number}>
-                      <ChipStack amount={middlePot} variant="pot" />
+                      <ChipStack amount={middlePot} chips={potChips(hand!, middlePot)} variant="pot" />
                     </div>
                   )}
                 </div>
@@ -1134,7 +1194,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                   if (!hs || hs.streetBet <= 0) return null;
                   const pos = layout(hs.seat, hero, n, portrait, aspect);
                   return (
-                    <div className="bet" key={`bet-${hs.seat}`} data-bet={hs.seat} style={{ left: `${pos.betX}%`, top: `${pos.betY}%` }}>
+                    <div
+                      className="bet"
+                      key={`bet-${hs.seat}`}
+                      data-bet={hs.seat}
+                      style={{
+                        left: `calc(${pos.betX}% + ${betShift(hs.seat)}px)`,
+                        top: `${pos.betY}%`,
+                      }}
+                    >
                       <ChipStack amount={hs.streetBet} />
                     </div>
                   );
@@ -1143,7 +1211,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               {flights.map((f) => (
                 <div
                   key={f.id}
-                  className={`flight ${f.push ? 'flight-push' : ''}`}
+                  className={`flight ${f.push ? 'flight-push' : ''} ${f.pile ? 'flight-sweep' : ''}`}
                   style={
                     {
                       left: `${f.from.x}%`,
@@ -1156,7 +1224,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                   }
                   aria-hidden
                 >
-                  {f.chips.map((v, j) =>
+                  {f.pile ? (
+                    <span className="flight-chip flight-pile" style={{ animationDelay: `${f.delay}ms` }}>
+                      <ChipPile chips={f.chips} />
+                    </span>
+                  ) : f.chips.map((v, j) =>
                     f.push ? (
                       // Pushed as one: chips stacked in three columns, all moving together.
                       <span

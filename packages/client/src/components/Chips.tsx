@@ -198,13 +198,14 @@ function RowsPile({
 }
 
 /** A bet or the pot: the real chips plus the amount. */
-export function ChipStack({ amount, variant = 'bet' }: { amount: number; variant?: 'bet' | 'pot' | 'win' }) {
+/** An amount in chips with its value beside it. `chips`: the exact chips to draw (else the fewest). */
+export function ChipStack({ amount, chips, variant = 'bet' }: { amount: number; chips?: number[]; variant?: 'bet' | 'pot' | 'win' }) {
   const fmt = useFmt();
   const shown = useAnimatedNumber(amount, 420);
   if (amount <= 0) return null;
   return (
     <div className={`chipstack chipstack-${variant}`} title={fmt(amount)}>
-      <ChipPile amount={amount} />
+      <ChipPile amount={amount} chips={chips} />
       <span className="chip-amount">{fmt(shown)}</span>
     </div>
   );
