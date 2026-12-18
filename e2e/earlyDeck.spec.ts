@@ -117,7 +117,12 @@ test('someone who sits out between hands: the deck is built again for the player
   expect(hand.players[cal]).toBeNull();
   // Dealt from the deck built for the two left: two keys, two passes. (A pass for the first deck that
   // arrived late is in the records too, ignored.)
-  const mh = await pages[0]!.evaluate(() => (window as unknown as { __fairpoker: { ps: { mh: { order: number[]; passes: number; keys: unknown[] } } } }).__fairpoker.ps.mh);
+  // (Hand 2 is over by now: its deck is the last hand's.)
+  type Mh = { hand: number; order: number[]; passes: number; keys: unknown[] };
+  const mh = await pages[0]!.evaluate(() => {
+    const ps = (window as unknown as { __fairpoker: { ps: { mh: Mh | null; lastMh: Mh | null } } }).__fairpoker.ps;
+    return [ps.mh, ps.lastMh].find((m) => m?.hand === 2)!;
+  });
   expect(mh.order).toHaveLength(2);
   expect(mh.keys).toHaveLength(2);
   expect(mh.passes).toBe(2);
