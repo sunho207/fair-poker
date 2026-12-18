@@ -18,7 +18,7 @@ permissions:
 jobs:
   checks:
     name: Typecheck and unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,7 @@ jobs:
   e2e:
     name: Browser tests (${{ matrix.shard }}/4)
     needs: checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -50,6 +50,8 @@ jobs:
           cache: npm
       - run: npm ci
       # Chrome for the game tests; Chromium, Firefox and WebKit (iOS Safari's engine) for the crypto worker.
+      # The runner's Microsoft package source isn't needed, and when it's down it fails the whole install.
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
       - run: npx playwright install --with-deps chrome chromium firefox webkit
       # Each machine starts its own local relay (wrangler dev, with local Durable Objects and R2) and
       # client dev server (playwright.config.ts), and runs a quarter of the test files.
