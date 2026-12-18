@@ -607,7 +607,8 @@ export class NetTable implements TableController {
     ws.onopen = () => {
       this.retry = 0;
       this.helloAt = localClock();
-      ws.send(JSON.stringify({ t: 'hello', pub: this.pub, since: this.session.chain.length }));
+      // Pages: a long backlog comes in parts (an older relay just sends it whole).
+      ws.send(JSON.stringify({ t: 'hello', pub: this.pub, since: this.session.chain.length, pages: true }));
     };
     ws.onmessage = (e) => {
       const f = JSON.parse(String(e.data)) as { t: string; [k: string]: unknown };
@@ -648,6 +649,8 @@ export class NetTable implements TableController {
         const recs = f.recs as RelayRecord[];
         // Catching up: jump straight to the present, no animation.
         for (const r of recs) if (!(await this.ingest(r, false))) return;
+        // More pages to come: not live yet (nothing is owed or shown until the present).
+        if (f.more === true) return;
         this.flushQueue();
         this.maybeCheckpoint();
         this.status = 'live';

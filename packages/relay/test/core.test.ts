@@ -10,10 +10,10 @@ import {
   recordHash,
   signEnvelope,
 } from '@fairpoker/core';
-import { RelayCore, TICK_INTERVAL_MS, parseFrame } from '../src/core';
+import { MemoryStore, RelayCore, TICK_INTERVAL_MS, parseFrame } from '../src/core';
 
 async function relay(clock: () => number = Date.now) {
-  return new RelayCore('t', await newSigner(), [], clock);
+  return new RelayCore('t', await newSigner(), new MemoryStore(), [], null, clock);
 }
 
 function env<T extends MsgType>(signer: Signer, type: T, body: Bodies[T], base: string, table = 't') {
@@ -38,9 +38,9 @@ describe('relay core', () => {
     expect(r).toMatchObject({ rec: { seq: 1, ts: 1000, prev: recordHash(first) } });
     // A client accepts the relay's records.
     const chain = new Chain('t');
-    for (const rec of core.backlog(0)) expect(await chain.append(rec)).toMatchObject({ ok: true });
-    expect(core.get(recordHash(first))).toEqual(first);
-    expect(core.get('nope')).toBeNull();
+    for (const rec of (core.store as MemoryStore).records) expect(await chain.append(rec)).toMatchObject({ ok: true });
+    expect(await core.get(recordHash(first))).toEqual(first);
+    expect(await core.get('nope')).toBeNull();
   });
 
   it('checks structure and signatures, never game rules', async () => {
@@ -71,7 +71,7 @@ describe('relay core', () => {
     const seqs = results.map((r) => ('rec' in r ? r.rec.seq : -1)).sort((x, y) => x - y);
     expect(seqs).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     const chain = new Chain('t');
-    for (const rec of core.backlog(0)) expect('ok' in (await chain.append(rec))).toBe(true);
+    for (const rec of (core.store as MemoryStore).records) expect('ok' in (await chain.append(rec))).toBe(true);
   });
 
   it('rate-limits ticks', async () => {
@@ -100,7 +100,7 @@ describe('archiveName', () => {
     const core = await relay();
     const host = await newSigner();
     await core.accept(await env(host, 'CREATE', { name: 'Friday Night Poker!', config: DEFAULT_CONFIG, relayPub: core.relayPub, cards: 'mental' }, ''));
-    expect(archiveName(core.records, 't')).toBe('friday-night-poker');
+    expect(archiveName((core.store as MemoryStore).records[0], 't')).toBe('friday-night-poker');
   });
 
 
@@ -108,6 +108,53 @@ describe('archiveName', () => {
     const { archiveName } = await import('../src/core');
     const core = await relay();
     await core.accept(await env(await newSigner(), 'CREATE', { name: '', config: DEFAULT_CONFIG, relayPub: core.relayPub, cards: 'mental' }, ''));
-    expect(archiveName(core.records, 't')).toBe('poker-night');
+    expect(archiveName((core.store as MemoryStore).records[0], 't')).toBe('poker-night');
+  });
+});
+
+describe('records kept in storage', () => {
+  async function table(n: number) {
+    const core = await relay();
+    const host = await newSigner();
+    let base = recordHash(await create(core, host));
+    for (let i = 0; i < n; i++) {
+      const r = await core.accept(await env(host, 'START', {}, base));
+      if (!('rec' in r)) throw new Error(r.reject);
+      base = recordHash(r.rec);
+    }
+    return core;
+  }
+
+  it('catches up in pages of about the size asked, in order, with nothing missed', async () => {
+    const core = await table(30);
+    const all = (core.store as MemoryStore).records;
+    const size = JSON.stringify(all[5]).length * 4;
+    const pages = [];
+    for await (const p of core.pages(3, size)) pages.push(p);
+    expect(pages.length).toBeGreaterThan(3);
+    expect(pages.slice(0, -1).every((p) => p.more)).toBe(true);
+    expect(pages.at(-1)!.more).toBe(false);
+    expect(pages.flatMap((p) => p.recs)).toEqual(all.slice(3));
+    // One page when not paging; one empty page when there is nothing new.
+    const whole = [];
+    for await (const p of core.pages(0, Infinity)) whole.push(p);
+    expect(whole).toEqual([{ recs: all, more: false }]);
+    const none = [];
+    for await (const p of core.pages(all.length, size)) none.push(p);
+    expect(none).toEqual([{ recs: [], more: false }]);
+  });
+
+  it('a relay woken from its stored hashes carries on the same chain', async () => {
+    const core = await table(5);
+    const store = core.store as MemoryStore;
+    const hashes = store.records.map(recordHash);
+    const woken = new RelayCore('t', core.key, store, hashes, store.records.at(-1)!);
+    expect(woken.count).toBe(store.records.length);
+    const host = await newSigner();
+    // Building on an old record is still accepted (it's in the hashes); the new one links on.
+    const r = await woken.accept(await env(host, 'START', {}, hashes[2]!));
+    expect('rec' in r && r.rec.seq).toBe(hashes.length);
+    expect('rec' in r && r.rec.prev).toBe(hashes.at(-1));
+    expect(await woken.get(hashes[1]!)).toEqual(store.records[1]);
   });
 });

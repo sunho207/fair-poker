@@ -167,13 +167,15 @@ A fault (an invalid proof, equivocation, or a missed cryptographic deadline) sit
 
 | Direction | Frame | Purpose |
 |---|---|---|
-| browser → relay | `hello { pub, since }` | identify, and receive every record after `since` |
+| browser → relay | `hello { pub, since, pages }` | identify, and receive every record after `since` (in pages of about 1 MiB if `pages`, each `backlog` saying whether `more` follow) |
 | browser → relay | `env { env }` | submit an envelope |
 | browser → relay | `tick` | ask for a tick record |
 | browser → relay | `get { hash }` | fetch a record by hash (fork checks) |
 | relay → browser | `welcome`, `backlog`, `rec`, `got`, `reject`, `presence` | relay key and time, catch-up, new records, answers, who's online |
 
-The relay checks only structure: valid JSON under 64 KB, the player's signature, the table and hand, and that `base` names one of the table's records. It never judges game rules (that would let it censor), and every accepted envelope becomes the next record. It accepts at most 20 envelopes a second per connection, stores each table's records until the table has been idle for 30 days, and accepts connections only from the site's origin (and localhost). `GET /stt-token` hands out single-use voice transcription tokens ([below](#voice-commands)).
+The relay checks only structure: valid JSON under 64 KB, the player's signature, the table and hand, and that `base` names one of the table's records. It never judges game rules (that would let it censor), and every accepted envelope becomes the next record. It accepts at most 20 envelopes a second per connection, stores each table's records until the table has been idle for 30 days, and accepts connections only from the site's origin (and localhost). Records live in the Durable Object's storage, each with its hash; in memory the relay keeps only the hashes and the last record, so a long night doesn't grow it, and catching up is read from storage a page at a time.
+
+**Archive.** With an R2 bucket bound (`ARCHIVE`; `wrangler r2 bucket create fairpoker-archive`), every table is kept as `sessions/<date>/<table name>.json` (`-2`, `-3`… for another table of that name that day), the same file as **Export session**. While it plays, new records go in small part files beside it each minute; once it has been quiet for 10 minutes (and before an idle table is forgotten), the whole file is built from storage and the parts are removed. Nobody reads it back: it's the owner's copy in the Cloudflare dashboard. `GET /stt-token` hands out single-use voice transcription tokens ([below](#voice-commands)).
 
 ## Verifying a game
 
@@ -224,6 +226,8 @@ npm run e2e        # real browsers against the local relay (`npx playwright inst
 npm run sim        # 100k random engine hands: chip conservation and determinism
 npm run typecheck
 ```
+
+The local relay sends catch-up in small pages (20 KB) and builds the archive file after 20 quiet seconds (local R2), so `npm run e2e` exercises both; deployed, it's 1 MiB and 10 minutes.
 
 For voice in development, put `ELEVENLABS_API_KEY` in `packages/client/.env.local` (never committed). The dev server exchanges it for single-use tokens at `/api/stt-token`.
 

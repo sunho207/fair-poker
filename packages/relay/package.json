@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --port 8787 --ip 127.0.0.1",
+    "dev": "wrangler dev --port 8787 --ip 127.0.0.1 --var BACKLOG_PAGE_BYTES:20000 --var ARCHIVE_QUIET_MS:20000",
     "deploy": "wrangler deploy",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json"

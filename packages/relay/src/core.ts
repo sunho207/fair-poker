@@ -26,7 +26,8 @@ export const RATE_LIMIT = 20;
 
 /** Client → relay frames. */
 export type ClientFrame =
-  | { t: 'hello'; pub: string; since: number }
+  /** `pages`: this client takes the backlog in pages (newer clients); older ones get one frame. */
+  | { t: 'hello'; pub: string; since: number; pages?: boolean }
   | { t: 'env'; env: SignedEnvelope }
   | { t: 'tick' }
   | { t: 'get'; hash: string };
@@ -34,7 +35,8 @@ export type ClientFrame =
 /** Relay → client frames. */
 export type RelayFrame =
   | { t: 'welcome'; relayPub: string; now: number }
-  | { t: 'backlog'; recs: RelayRecord[] }
+  /** `more`: further pages follow (only to clients that asked for pages). */
+  | { t: 'backlog'; recs: RelayRecord[]; more?: boolean }
   | { t: 'rec'; rec: RelayRecord }
   | { t: 'got'; hash: string; rec: RelayRecord | null }
   | { t: 'reject'; reason: string }
@@ -57,7 +59,12 @@ export function parseFrame(raw: string | ArrayBuffer): ClientFrame | { error: st
   switch (f.t) {
     case 'hello':
       if (typeof f.pub !== 'string' || !PUB.test(f.pub)) return { error: 'bad key' };
-      return { t: 'hello', pub: f.pub, since: Number.isInteger(f.since) && (f.since as number) >= 0 ? (f.since as number) : 0 };
+      return {
+        t: 'hello',
+        pub: f.pub,
+        since: Number.isInteger(f.since) && (f.since as number) >= 0 ? (f.since as number) : 0,
+        pages: f.pages === true,
+      };
     case 'env':
       return { t: 'env', env: f.env as SignedEnvelope };
     case 'tick':
@@ -69,30 +76,65 @@ export function parseFrame(raw: string | ArrayBuffer): ClientFrame | { error: st
   }
 }
 
+/**
+ * Where a table's records are kept (the Durable Object's storage; memory in tests). The relay keeps
+ * only each record's hash and the last record in memory, so a long night doesn't grow its memory:
+ * catching up and fork checks read records from here.
+ */
+export interface RecordStore {
+  /** Keep a new record (and its hash) for good, before it is sent to anyone. */
+  put(rec: RelayRecord, hash: string): Promise<void>;
+  /** Records `from` up to (not including) `to`. */
+  read(from: number, to: number): Promise<RelayRecord[]>;
+}
+
+/** A RecordStore in memory (tests). */
+export class MemoryStore implements RecordStore {
+  readonly records: RelayRecord[] = [];
+  async put(rec: RelayRecord): Promise<void> {
+    this.records[rec.seq] = rec;
+  }
+  async read(from: number, to: number): Promise<RelayRecord[]> {
+    return this.records.slice(from, to);
+  }
+}
+
+/** Records read from the store at a time while catching someone up. */
+const READ_BATCH = 200;
+
 export class RelayCore {
   private lastTick = -Infinity;
   private readonly index = new Map<string, number>();
+  private last: RelayRecord | null;
   /** Appends run one at a time: signing is async, and two records must never share a seq. */
   private queue: Promise<unknown> = Promise.resolve();
 
+  /** `hashes`: every record's hash so far, in order; `last`: the last record (null for none). */
   constructor(
     readonly tableId: string,
     readonly key: Signer,
-    readonly records: RelayRecord[],
+    readonly store: RecordStore,
+    hashes: readonly string[] = [],
+    last: RelayRecord | null = null,
     private readonly clock: () => number = Date.now,
   ) {
-    for (const r of records) {
-      if (r.kind === 'tick') this.lastTick = r.ts;
-      this.index.set(recordHash(r), r.seq);
-    }
+    hashes.forEach((h, seq) => this.index.set(h, seq));
+    this.last = last;
+    if (last?.kind === 'tick') this.lastTick = last.ts;
   }
 
   get relayPub(): string {
     return this.key.pub;
   }
 
-  private get lastTs(): number {
-    return this.records.at(-1)?.ts ?? 0;
+  /** Records so far. */
+  get count(): number {
+    return this.index.size;
+  }
+
+  /** Relay time of the last record (0 before any). */
+  get lastTs(): number {
+    return this.last?.ts ?? 0;
   }
 
   /** Relay time: wall clock, but never earlier than the last record. */
@@ -114,7 +156,7 @@ export class RelayCore {
         return { reject: 'not canonical JSON' };
       }
       const creating = env.type === 'CREATE';
-      if (creating ? this.records.length > 0 : this.records.length === 0) {
+      if (creating ? this.count > 0 : this.count === 0) {
         return { reject: creating ? 'table exists' : 'no such table' };
       }
       if (creating) {
@@ -132,7 +174,7 @@ export class RelayCore {
   /** A tick record if the last one was long enough ago; otherwise null. */
   tick(): Promise<RelayRecord | null> {
     return this.serial(async () => {
-      if (this.records.length === 0) return null;
+      if (this.count === 0) return null;
       const now = this.now();
       if (now - this.lastTick < TICK_INTERVAL_MS) return null;
       this.lastTick = now;
@@ -140,27 +182,48 @@ export class RelayCore {
     });
   }
 
-  backlog(since: number): RelayRecord[] {
-    return this.records.slice(since);
+  /**
+   * The records from `since` on, read from the store a batch at a time and handed out in pages of
+   * about `maxBytes` (one page if it's Infinity). Always at least one page, empty if nothing is new.
+   */
+  async *pages(since: number, maxBytes: number): AsyncGenerator<{ recs: RelayRecord[]; more: boolean }> {
+    const end = this.count;
+    let page: RelayRecord[] = [];
+    let bytes = 0;
+    for (let from = Math.max(0, since); from < end; from += READ_BATCH) {
+      for (const rec of await this.store.read(from, Math.min(end, from + READ_BATCH))) {
+        page.push(rec);
+        bytes += JSON.stringify(rec).length;
+        if (bytes >= maxBytes && rec.seq < end - 1) {
+          yield { recs: page, more: true };
+          page = [];
+          bytes = 0;
+        }
+      }
+    }
+    yield { recs: page, more: false };
   }
 
   /** A record by hash (clients use this to check for forks). */
-  get(hash: string): RelayRecord | null {
+  async get(hash: string): Promise<RelayRecord | null> {
     const seq = this.index.get(hash);
-    return seq === undefined ? null : this.records[seq]!;
+    if (seq === undefined) return null;
+    return (await this.store.read(seq, seq + 1))[0] ?? null;
   }
 
   private async append(r: Pick<RelayRecord, 'kind' | 'env'>): Promise<RelayRecord> {
-    const last = this.records.at(-1);
+    const last = this.last;
     const rec = await signRecord(this.key, {
       table: this.tableId,
-      seq: this.records.length,
+      seq: this.count,
       prev: last ? recordHash(last) : '',
       ts: this.now(),
       ...r,
     });
-    this.records.push(rec);
-    this.index.set(recordHash(rec), rec.seq);
+    const hash = recordHash(rec);
+    await this.store.put(rec, hash);
+    this.index.set(hash, rec.seq);
+    this.last = rec;
     return rec;
   }
 
@@ -172,8 +235,8 @@ export class RelayCore {
 }
 
 /** The archive's file name for a session: the table's name as a lower-case slug (friday-night). */
-export function archiveName(records: readonly RelayRecord[], tableId: string): string {
-  const create = records[0]?.env?.type === 'CREATE' ? records[0].env : undefined;
+export function archiveName(first: RelayRecord | undefined, tableId: string): string {
+  const create = first?.env?.type === 'CREATE' ? first.env : undefined;
   // The default matches the rules' (a CREATE without a name is "Poker night").
   return slugify(String((create?.body as { name?: unknown })?.name ?? '').slice(0, 40) || 'Poker night') || tableId;
 }
