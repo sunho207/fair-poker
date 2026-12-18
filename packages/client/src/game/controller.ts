@@ -32,6 +32,8 @@ export interface TableSnapshot {
   notice?: { id: number; notices: TableNotice[] } | null;
   /** This player's turn to show or muck at a showdown: what happens at `endsAt` (epoch ms) unless they choose. */
   showdown?: { suggest: 'show' | 'muck'; canWin: boolean; endsAt: number } | null;
+  /** Whoever is choosing to show or muck right now (on this screen), and when their 3 s run out (epoch ms). */
+  deciding?: { seat: number; deadline: number } | null;
   /** This player won a hand everyone else folded to: they may show their cards until `endsAt`. */
   showOffer?: { hand: number; endsAt: number } | null;
 }

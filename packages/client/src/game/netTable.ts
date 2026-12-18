@@ -40,7 +40,7 @@ import {
   settle,
   verifySession,
 } from '@fairpoker/core';
-import { RESULT_BEAT_MS, riverBeforeResult, showBeforeResult } from './runout';
+import { RESULT_BEAT_MS, SHOWDOWN_CHOICE_MS, riverBeforeResult, showBeforeResult } from './runout';
 import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuffleMs } from './pacing';
 import { seatSigner } from './seatKey';
 import { cryptoWorker } from '../crypto/shuffle';
@@ -202,8 +202,6 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
   return [{ result, state }, ...history].sort((x, y) => y.result.hand - x.result.hand).slice(0, 50);
 }
 
-/** How long a player has to tap Show or Muck at a showdown (or Show after winning uncontested) before the default. */
-const SHOWDOWN_CHOICE_MS = 3000;
 
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
@@ -1007,6 +1005,26 @@ export class NetTable implements TableController {
     return { ...state, hand: { ...hand, players: hand.players.map((p) => (p && p.seat === hero ? { ...p, hole: mine.cards } : p)) } };
   }
 
+  /** When the seat now choosing to show or muck (as this screen shows it) started choosing. */
+  private decidingSince: { hand: number; seat: number; at: number } | null = null;
+
+  /**
+   * The showdown choice in progress on this screen, for the ring around that player's name: their
+   * own exact 3 s for this player, and for the others 3 s from when this screen showed it was their
+   * turn to choose. None in an all-in runout (the hands are turned up anyway).
+   */
+  private decidingNow(hero: number, state: TableState): TableSnapshot['deciding'] {
+    const h = state.hand;
+    if (!h || h.phase !== 'SHOWDOWN' || h.runout || h.toAct === null) {
+      this.decidingSince = null;
+      return null;
+    }
+    const d = this.decidingSince;
+    if (!d || d.hand !== h.number || d.seat !== h.toAct) this.decidingSince = { hand: h.number, seat: h.toAct, at: Date.now() };
+    if (h.toAct === hero && this.pick && !this.pick.done) return { seat: hero, deadline: this.pick.endsAt };
+    return { seat: h.toAct, deadline: this.decidingSince!.at + SHOWDOWN_CHOICE_MS };
+  }
+
   /** Rebuild the parts of the snapshot that come from the live state. */
   private refresh(): void {
     const hero = this.mySeat() ?? -1;
@@ -1014,9 +1032,10 @@ export class NetTable implements TableController {
     const w = this.ps.wait;
     const caughtUp = this.queue.length === 0;
     const turn = caughtUp && w?.kind === 'turn' ? w : null;
+    const state = this.withMine(redact(caughtUp ? this.ps.table : shown, hero), hero);
     this.snapshot = {
       ...this.snapshot,
-      state: this.withMine(redact(caughtUp ? this.ps.table : shown, hero), hero),
+      state,
       hero,
       deadline: turn ? turn.deadline - this.offset : null,
       turnMs: this.ps.table.config.turnTimerMs,
@@ -1025,6 +1044,7 @@ export class NetTable implements TableController {
       online: this.info(),
       notices: this.notices,
       notice: this.liveNotice,
+      deciding: this.decidingNow(hero, state),
       showdown:
         this.pick && !this.pick.done && this.ps.wait?.kind === 'show' && this.ps.wait.key === this.pick.key
           ? { suggest: this.pick.suggest, canWin: this.pick.canWin, endsAt: this.pick.endsAt }

@@ -1195,6 +1195,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     offline={online?.offline.includes(seat)}
                     ready={readyFor(seat)}
                     actionKey={hs?.lastAction && hand ? `${hand.number}-${hand.street}-${hs.lastAction.kind}-${hs.lastAction.amount}` : undefined}
+                    decideDeadline={snap.deciding?.seat === seat ? snap.deciding.deadline : null}
+                    reveal={
+                      hand && hs && (hand.phase === 'SHOWDOWN' || complete)
+                        ? hs.shown
+                          ? { kind: 'show', key: `${hand.number}-show` }
+                          : hs.mucked
+                            ? { kind: 'muck', key: `${hand.number}-muck` }
+                            : undefined
+                        : undefined
+                    }
                   />
                 );
               })}

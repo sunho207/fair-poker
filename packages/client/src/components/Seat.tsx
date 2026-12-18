@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { Card, HandSeat, Player } from '@fairpoker/core';
 import { initials, useFmt } from '../format';
@@ -6,6 +6,7 @@ import { useAnimatedNumber, useDelayed } from '../hooks';
 import { ChipPile, playingMix, seedOf } from './Chips';
 import { PlayingCard } from './PlayingCard';
 import { TimerRing } from './TimerRing';
+import { SHOWDOWN_CHOICE_MS } from '../game/runout';
 
 export interface SeatProps {
   seat: number;
@@ -53,6 +54,10 @@ export interface SeatProps {
   actionKey?: string;
   /** Ready check tables, between hands: whether this player said they're ready (undefined: no check). */
   ready?: boolean;
+  /** Choosing to show or muck at a showdown: when their time runs out (epoch ms). */
+  decideDeadline?: number | null;
+  /** This hand was turned up or mucked at the showdown (key: once per hand). */
+  reveal?: { kind: 'show' | 'muck'; key: string };
 }
 
 /** What a player just did, in a few words, for the message that pops up at their seat. */
@@ -93,6 +98,15 @@ const ACTION_LABELS: Record<string, string> = {
 export function Seat(props: SeatProps) {
   const { player, hs, isHero, isActing, deadline, turnMs, visibleCards, highlight, mine, won, isWinner, handLabel } =
     props;
+  // "Shows" / "Mucks" on the name line for a moment, once per hand.
+  const revealKey = props.reveal?.key;
+  const [revealing, setRevealing] = useState(false);
+  useEffect(() => {
+    if (!revealKey) return;
+    setRevealing(true);
+    const t = setTimeout(() => setRevealing(false), 1800);
+    return () => clearTimeout(t);
+  }, [revealKey]);
   const fmt = useFmt();
   // A winner's stack counts up once the pot's chips have flown over.
   const stack = useAnimatedNumber(player.stack, 600, props.handComplete && props.won > 0 ? 700 : 0);
@@ -169,7 +183,11 @@ export function Seat(props: SeatProps) {
 
       <div className="seat-plate">
         <div className="avatar">
-          {isActing && deadline !== null && <TimerRing deadline={deadline} totalMs={turnMs} />}
+          {props.decideDeadline != null ? (
+            <TimerRing deadline={props.decideDeadline} totalMs={SHOWDOWN_CHOICE_MS} variant="decide" />
+          ) : (
+            isActing && deadline !== null && <TimerRing deadline={deadline} totalMs={turnMs} />
+          )}
           <span className="avatar-initials">{initials(player.name)}</span>
           {props.ready !== undefined && (
             <span className={`ready-tag ${props.ready ? 'ready-yes' : 'ready-no'}`} title={props.ready ? 'Ready' : 'Not ready yet'} aria-label={props.ready ? 'Ready' : 'Not ready yet'}>
@@ -179,7 +197,12 @@ export function Seat(props: SeatProps) {
         </div>
         <div className="seat-info">
           {/* All-in: the name stays; the stack line says it. */}
-          {showAction && action.kind !== 'allin' ? (
+          {/* Their hand just came up or went into the muck: the name line says so for a moment (never over the cards). */}
+          {revealing && props.reveal ? (
+            <div className={`seat-name seat-action reveal-tag-${props.reveal.kind}`} role="status">
+              {props.reveal.kind === 'show' ? 'Shows' : 'Mucks'}
+            </div>
+          ) : showAction && action.kind !== 'allin' ? (
             <div className={`seat-name seat-action action-${action.kind}`} key={`${action.kind}-${action.amount}`}>
               {ACTION_LABELS[action.kind]}
             </div>
@@ -202,7 +225,10 @@ export function Seat(props: SeatProps) {
           </div>
         )}
         {pileAmount > 0 && <ChipPile chips={pile} seed={seed} compact={props.compact} className="seat-chips" />}
+        {/* Their hand just came up (or went into the muck): a glow on the plate, once. */}
+        {props.reveal && <div key={props.reveal.key} className={`reveal-glow reveal-glow-${props.reveal.kind}`} aria-hidden />}
       </div>
+
 
       {/* What they just did, for everyone else to see: pops up, then fades. */}
       {!isHero && showAction && props.actionKey && actionWords(action.kind, action.amount, fmt) && (

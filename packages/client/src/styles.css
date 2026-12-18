@@ -3959,3 +3959,47 @@ li.go-me {
   color: #f0a3a0;
   font-size: 0.76rem;
 }
+
+/* Showdown: whose hand just came up (or was mucked), and who is choosing (a cooler ring than the turn's). */
+.seat-name.reveal-tag-show {
+  color: var(--gold-2);
+  font-weight: 700;
+}
+.seat-name.reveal-tag-muck {
+  color: rgba(255, 255, 255, 0.7);
+  font-weight: 700;
+}
+.reveal-glow {
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  pointer-events: none;
+  animation: reveal-glow 1.4s ease-out both;
+}
+.reveal-glow-show {
+  box-shadow: 0 0 0 2px var(--gold), 0 0 18px 4px rgba(233, 185, 73, 0.55);
+}
+.reveal-glow-muck {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+@keyframes reveal-glow {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.timer-ring-decide .timer-progress {
+  stroke: #63c7ff;
+  animation-name: timer-drain;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal-glow {
+    animation: none;
+    opacity: 0;
+  }
+}
