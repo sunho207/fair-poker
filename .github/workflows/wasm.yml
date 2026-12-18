@@ -1,5 +1,8 @@
 # When the shuffle (Rust) changes: run its tests, rebuild the WebAssembly, and check it is byte for byte
-# the committed packages/shuffle-wasm/pkg. Anyone can rebuild it and get the same bytes the site serves.
+# the committed packages/shuffle-wasm/pkg. Anyone can rebuild it and get the same bytes the site serves,
+# on x86_64 Linux: Cargo mixes the build machine's platform into crate hashes, so a Mac build lays the
+# same code out differently. The committed pkg is this job's build; on a failure, it's uploaded as
+# wasm-build to commit.
 name: Shuffle WASM
 
 on:
@@ -19,7 +22,7 @@ permissions:
 jobs:
   wasm:
     name: Rust tests and a reproducible WASM build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # x86_64
     timeout-minutes: 30
     defaults:
       run:
