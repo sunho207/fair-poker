@@ -239,6 +239,5 @@ The shuffle module's build (`packages/shuffle-wasm/pkg`) is committed, so Rust i
 
 GitHub Actions (`.github/workflows`) runs on every pull request; nothing in CI deploys.
 
-- **CI** (`ci.yml`): typecheck and unit tests, then a quick set of browser tests: the crypto worker in Chrome, Firefox and WebKit, and the faster game tests, against the local relay.
-- **Browser tests (full)** (`e2e-full.yml`): the whole suite, about an hour. Nightly on `main`, by hand from the Actions tab, or on a pull request labelled `full-e2e`.
+- **CI** (`ci.yml`): typecheck and unit tests, then every browser test (the crypto worker in Chrome, Firefox and WebKit, and the games against the local relay), split over 4 machines. It can also be run by hand from the Actions tab.
 - **Shuffle WASM** (`wasm.yml`): when `packages/shuffle-wasm` changes, the Rust tests, then a rebuild that must match the committed `pkg` byte for byte.
