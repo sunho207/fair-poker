@@ -1,7 +1,7 @@
 import type { TableNotice } from '@fairpoker/core';
 import type { Fmt } from '../format';
 
-/** A join, rebuy, leave or seat move in words, e.g. "Cal rebought $25 (bought in $50 in all)". */
+/** A join, rebuy, leave, seat move or blinds change in words, e.g. "Cal rebought $25 (bought in $50 in all)". */
 export function noticeText(n: TableNotice, fmt: Fmt): string {
   switch (n.t) {
     case 'join':
@@ -14,5 +14,11 @@ export function noticeText(n: TableNotice, fmt: Fmt): string {
       return n.amount > 0 ? `${n.name} left with ${fmt(n.amount)}` : `${n.name} left, out of chips`;
     case 'moved':
       return `${n.name} moved to a new device`;
+    case 'blinds-next':
+      return `Blinds will be ${fmt(n.smallBlind)}/${fmt(n.bigBlind)} from the next hand`;
+    case 'blinds-kept':
+      return `Blinds stay at ${fmt(n.smallBlind)}/${fmt(n.bigBlind)}`;
+    case 'blinds':
+      return `Blinds are now ${fmt(n.smallBlind)}/${fmt(n.bigBlind)}`;
   }
 }

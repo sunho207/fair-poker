@@ -514,6 +514,10 @@ export class NetTable implements TableController {
     void this.send('DEAL_NOW', {});
   }
 
+  setBlinds(smallBlind: number, bigBlind: number): void {
+    void this.send('SET_BLINDS', { smallBlind, bigBlind });
+  }
+
   rebuy(): void {
     void this.send('REBUY', {});
   }

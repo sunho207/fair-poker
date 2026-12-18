@@ -181,6 +181,14 @@ function reduce(s: TableState, e: EngineEvent): void {
       p.stack = s.config.startingStack;
       return;
     }
+    case 'SET_BLINDS': {
+      const next = { smallBlind: e.smallBlind, bigBlind: e.bigBlind };
+      validateConfig({ ...s.config, ...next });
+      const same = next.smallBlind === s.config.smallBlind && next.bigBlind === s.config.bigBlind;
+      if (same && !s.nextBlinds) fail('those are the blinds already');
+      s.nextBlinds = same ? null : next;
+      return;
+    }
     case 'START_HAND':
       return startHand(s);
     case 'DECK_READY':
@@ -266,6 +274,10 @@ function startHand(s: TableState): void {
   if (handInProgress(s)) fail('a hand is already in progress');
   const eligible = eligibleSeats(s);
   if (eligible.length < 2) fail('need at least two players ready');
+  if (s.nextBlinds) {
+    s.config = { ...s.config, ...s.nextBlinds };
+    s.nextBlinds = null;
+  }
   const n = s.config.maxSeats;
   const button = nextSeat(s.button ?? n - 1, eligible, n);
   let sb: number | null;

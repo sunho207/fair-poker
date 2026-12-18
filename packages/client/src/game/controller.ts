@@ -58,6 +58,8 @@ export interface TableController {
   unready?(): void;
   /** Ready check tables: say ready by itself after every hand (or stop). */
   setAutoReady?(on: boolean): void;
+  /** Host: the blinds from the next hand on (the current ones call a change off). */
+  setBlinds?(smallBlind: number, bigBlind: number): void;
   /** Host: end the game (a hand in progress is played out first). */
   endGame?(): void;
   /** On a new device: ask the host to move this seat here. */

@@ -4,13 +4,16 @@ import type { ProtocolState } from './protocol.js';
  * Money and seats changing hands outside of play, for everyone at the table to see: who joined,
  * rebought, is leaving, left, or moved to a new device. Worked out from the state before and after a
  * record, so every browser derives the same notices from the same records. Amounts are chips.
+ * Also the blinds: set by the host for the next hand ('blinds-next', or 'blinds-kept' when a
+ * change is called off), and in effect once that hand is dealt ('blinds').
  */
 export type TableNotice =
   | { t: 'join'; name: string; amount: number; back: boolean }
   | { t: 'rebuy'; name: string; amount: number; total: number }
   | { t: 'leaving'; name: string }
   | { t: 'left'; name: string; amount: number }
-  | { t: 'moved'; name: string };
+  | { t: 'moved'; name: string }
+  | { t: 'blinds-next' | 'blinds-kept' | 'blinds'; smallBlind: number; bigBlind: number };
 
 export function tableNotices(prev: ProtocolState, next: ProtocolState): TableNotice[] {
   const out: TableNotice[] = [];
@@ -41,6 +44,19 @@ export function tableNotices(prev: ProtocolState, next: ProtocolState): TableNot
           : { t: 'join', name: e.name, amount: e.bought - before.bought, back: true },
       );
     }
+  }
+  // Blinds (not when the table is made: the config before CREATE is a placeholder).
+  const [was, now] = [prev.table, next.table];
+  const pending = now.nextBlinds;
+  if (prev.host !== null && pending && (pending.smallBlind !== was.nextBlinds?.smallBlind || pending.bigBlind !== was.nextBlinds?.bigBlind)) {
+    out.push({ t: 'blinds-next', ...pending });
+  }
+  if (prev.host === null) {
+    // Just created.
+  } else if (was.config.smallBlind !== now.config.smallBlind || was.config.bigBlind !== now.config.bigBlind) {
+    out.push({ t: 'blinds', smallBlind: now.config.smallBlind, bigBlind: now.config.bigBlind });
+  } else if (was.nextBlinds && !pending) {
+    out.push({ t: 'blinds-kept', smallBlind: now.config.smallBlind, bigBlind: now.config.bigBlind });
   }
   // Leaving during a hand: the seat goes when the hand ends.
   next.table.seats.forEach((p, seat) => {
