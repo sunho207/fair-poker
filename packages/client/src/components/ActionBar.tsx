@@ -594,7 +594,7 @@ export function PreActions({ value, facingBet, callAmount, waitingFor, onChange 
     ? [
         { id: 'check-fold', label: 'Fold', tone: 'fold', key: 'F' },
         {
-          id: 'call-any',
+          id: 'call',
           label: (
             <>
               Call <span className="btn-amount">{fmt(callAmount)}</span>
@@ -603,6 +603,7 @@ export function PreActions({ value, facingBet, callAmount, waitingFor, onChange 
           tone: 'call',
           key: 'C',
         },
+        { id: 'call-any', label: 'Call any', tone: 'call', key: 'A' },
       ]
     : [
         { id: 'check-fold', label: 'Check / Fold', tone: 'fold', key: 'F' },

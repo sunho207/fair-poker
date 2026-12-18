@@ -3,7 +3,11 @@ import type { OnlineInfo } from './netTable';
 
 /** What the table screen talks to: an online mental poker table (`NetTable`). */
 
-export type PreAction = 'check-fold' | 'check' | 'call-any' | null;
+/**
+ * A move chosen before your turn. 'call' calls the bet as it stood when it was chosen and is
+ * dropped if the bet changes (a raise comes first); 'call-any' calls whatever it has become.
+ */
+export type PreAction = 'check-fold' | 'check' | 'call' | 'call-any' | null;
 
 export interface TableSnapshot {
   state: TableState;

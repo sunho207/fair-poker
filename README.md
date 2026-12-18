@@ -206,7 +206,7 @@ Turn on the 🎤 beside the bet amount, or hold **Space** on your turn (push-to-
 
 The browser asks for the microphone only when you turn the mic on or hold Space. Speech is transcribed by ElevenLabs: the relay holds the API key as a secret and hands out single-use tokens to the site's origin, at most 6 a minute per visitor. Without a token, the browser's own speech recognition is used.
 
-Keyboard: **F** fold, **C** check/call, **R** bet/raise, **↑/↓** size, **Enter** confirm, **H** history, **S** sit out / back in, **M** mic. While waiting for your turn, **F**, **C** and **A** pre-select fold, check/call and call any.
+Keyboard: **F** fold, **C** check/call, **R** bet/raise, **↑/↓** size, **Enter** confirm, **H** history, **S** sit out / back in, **M** mic. While waiting for your turn, **F**, **C** and **A** pre-select fold, check/call and call any. A pre-selected **Call** is for the bet shown when you chose it: if someone raises first, it's cleared and you decide again.
 
 ## Development
 

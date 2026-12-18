@@ -353,6 +353,8 @@ export class NetTable implements TableController {
   private timeouts: number[] = [];
   /** Receipts sent this page (the relay echo makes them count). */
   private receiptSent = new Set<number>();
+  /** The bet a pre-selected "Call" is for. */
+  private preCallTo: number | null = null;
   /** The host's name, to take seat 0 once CREATE is in. */
   private pendingJoin: string | null = null;
 
@@ -442,6 +444,8 @@ export class NetTable implements TableController {
   }
 
   setPreAction(preAction: PreAction): void {
+    // "Call" is for the bet on the screen now.
+    this.preCallTo = preAction === 'call' ? (this.snapshot.state.hand?.currentBet ?? null) : null;
     this.update({ preAction });
     this.maybePreAct();
   }
@@ -891,6 +895,8 @@ export class NetTable implements TableController {
     if (heroMoved || state.hand?.street !== before.hand?.street || state.hand?.number !== before.hand?.number) {
       patch.preAction = null;
     }
+    // Someone raised before your turn: a pre-selected "Call" was for the old bet. Decide again.
+    if (this.snapshot.preAction === 'call' && state.hand?.currentBet !== this.preCallTo) patch.preAction = null;
     this.snapshot = { ...this.snapshot, ...patch };
     this.refresh();
   }
@@ -1286,9 +1292,13 @@ export class NetTable implements TableController {
           ? legal.canCheck
             ? { kind: 'check' }
             : null
-          : legal.canCheck
-            ? { kind: 'check' }
-            : { kind: 'call' };
+          : pre === 'call'
+            ? legal.currentBet === this.preCallTo && !legal.canCheck
+              ? { kind: 'call' }
+              : null
+            : legal.canCheck
+              ? { kind: 'check' }
+              : { kind: 'call' };
     if (!action) return;
     this.preTimer = setTimeout(() => {
       this.preTimer = null;
