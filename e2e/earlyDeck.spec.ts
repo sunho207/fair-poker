@@ -115,6 +115,12 @@ test('someone who sits out between hands: the deck is built again for the player
   expect(lastDeck).toHaveLength(2);
   const hand = await pages[0]!.evaluate(() => (window as unknown as { __fairpoker: { ps: { table: { hand: { number: number; players: unknown[] } } } } }).__fairpoker.ps.table.hand);
   expect(hand.players[cal]).toBeNull();
-  expect(passes.filter((p) => p.seq > lastDeck.at(-1)!.seq).length).toBe(2);
+  // Dealt from the deck built for the two left: two keys, two passes. (A pass for the first deck that
+  // arrived late is in the records too, ignored.)
+  const mh = await pages[0]!.evaluate(() => (window as unknown as { __fairpoker: { ps: { mh: { order: number[]; passes: number; keys: unknown[] } } } }).__fairpoker.ps.mh);
+  expect(mh.order).toHaveLength(2);
+  expect(mh.keys).toHaveLength(2);
+  expect(mh.passes).toBe(2);
+  expect(passes.filter((p) => p.seq > lastDeck.at(-1)!.seq).length).toBeGreaterThanOrEqual(2);
   for (const p of ps) await p.context.close();
 });
