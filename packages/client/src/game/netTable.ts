@@ -45,6 +45,7 @@ import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuff
 import { seatSigner } from './seatKey';
 import { cryptoWorker } from '../crypto/shuffle';
 import { loadHandKey, saveHandKey } from './handKeys';
+import { dropCheckpoint, loadCheckpoint, saveCheckpoint } from './checkpointStore';
 import { StoredVerdicts } from './verdictCache';
 import type { PreAction, TableController, TableSnapshot } from './controller';
 
@@ -357,6 +358,16 @@ export class NetTable implements TableController {
   private preCallTo: number | null = null;
   /** The host's name, to take seat 0 once CREATE is in. */
   private pendingJoin: string | null = null;
+  /**
+   * Checkpoints (checkpointStore.ts): the record count this page started from (null: from the
+   * start), whether the relay's records have been seen to link onto it yet, the records stored so
+   * far, and the last hand saved.
+   */
+  restoredFrom: number | null = null;
+  private restoreUnconfirmed = false;
+  private savedSeq = 0;
+  private savedHand = -1;
+  private saving: Promise<unknown> = Promise.resolve();
 
   constructor(opts: NetOptions) {
     this.tableId = opts.tableId;
@@ -382,7 +393,8 @@ export class NetTable implements TableController {
     };
     // Load the seat key, then connect (on a later tick: a table created and dropped at once, as in
     // React's dev double mount, never dials).
-    void seatSigner().then((signer) => {
+    // Pick up from this browser's checkpoint, if it has one (only newer records are then fetched).
+    void Promise.all([seatSigner(), this.restoreCheckpoint()]).then(([signer]) => {
       this.signer = signer;
       this.pub = signer.pub;
       setTimeout(() => this.connect(), 0);
@@ -637,6 +649,7 @@ export class NetTable implements TableController {
         // Catching up: jump straight to the present, no animation.
         for (const r of recs) if (!(await this.ingest(r, false))) return;
         this.flushQueue();
+        this.maybeCheckpoint();
         this.status = 'live';
         if (this.ps.host === null && recs.length === 0 && this.ps.lastSeq < 0) {
           if (this.create && this.relayPub) {
@@ -739,6 +752,10 @@ export class NetTable implements TableController {
       // Someone built on a record we never saw. Ask the relay for it; a conflicting record, or none, is a fork.
       r = await this.session.resolve(r.record, await this.fetch(r.base));
     }
+    if (r.kind === 'halted' && this.restoreUnconfirmed) {
+      this.abandonCheckpoint();
+      return false;
+    }
     if (r.kind === 'halted') {
       this.halt = r.halt;
       this.ws?.close(1000, 'halted');
@@ -748,6 +765,7 @@ export class NetTable implements TableController {
       return false;
     }
     if (r.kind !== 'applied') return false;
+    this.restoreUnconfirmed = false;
     const lastHand = this.ps.handRecords.at(-1)?.record.hand;
     if (lastHand !== undefined) this.verdicts.finished(lastHand);
     // Records are lower bounds on relay time when they arrive: keep the best estimate.
@@ -768,6 +786,7 @@ export class NetTable implements TableController {
     if (animate) this.enqueue(r.steps);
     this.noteChanges(before, animate);
     if (animate) this.pump();
+    if (animate) this.maybeCheckpoint();
     this.refresh();
     return true;
   }
@@ -1094,6 +1113,63 @@ export class NetTable implements TableController {
     } finally {
       this.foldBusy = false;
     }
+  }
+
+  /** Before connecting: take up this browser's checkpoint of the table, if it holds together. */
+  private async restoreCheckpoint(): Promise<void> {
+    const saved = await loadCheckpoint(this.tableId);
+    if (!saved || this.destroyed) return;
+    if (!this.session.restore(saved.cp, saved.records)) {
+      void dropCheckpoint(this.tableId);
+      return;
+    }
+    this.restoredFrom = this.savedSeq = saved.cp.seq;
+    this.restoreUnconfirmed = true;
+    this.savedHand = this.ps.handRecords.at(-1)?.record.hand ?? -1;
+    this.notices = saved.notices;
+    this.snapshot = { ...this.snapshot, state: this.ps.table, history: saved.history };
+    this.refresh();
+  }
+
+  /**
+   * The relay's records don't fit the checkpoint (the relay's history differs from this browser's
+   * copy, or the copy is off): don't trust the copy. Forget it and replay from the start, which
+   * checks everything; if the relay really is at fault, that replay halts on it.
+   */
+  private abandonCheckpoint(): void {
+    console.warn('[table] the checkpoint does not fit the relay\'s records: replaying from the start');
+    void dropCheckpoint(this.tableId);
+    this.session = new TableSession(this.tableId, cryptoWorker(), this.verdicts);
+    this.restoredFrom = null;
+    this.restoreUnconfirmed = false;
+    this.savedSeq = 0;
+    this.savedHand = -1;
+    this.notices = [];
+    this.pendingNotices = [];
+    this.queue = [];
+    this.snapshot = { ...this.snapshot, state: this.ps.table, history: [] };
+    this.ws?.close();
+  }
+
+  /** After a hand is over: save a checkpoint (in the background), once per hand. */
+  private maybeCheckpoint(): void {
+    const hand = this.ps.handRecords.at(-1)?.record.hand;
+    if (hand === undefined || hand === this.savedHand) return;
+    const cp = this.session.checkpoint();
+    if (!cp) return;
+    this.savedHand = hand;
+    // The history and notices as they will be once this screen has caught up with the hand.
+    const t = this.ps.table;
+    const history = t.hand?.phase === 'COMPLETE' && t.hand.result ? withHand(this.snapshot.history, t) : this.snapshot.history;
+    let notices = this.notices;
+    for (const p of this.pendingNotices) {
+      const first = (notices.at(-1)?.id ?? 0) + 1;
+      notices = [...notices, ...p.notices.map((notice, i) => ({ id: first + i, hand: p.hand, notice }))].slice(-200);
+    }
+    const records = this.session.chain.records;
+    this.saving = this.saving.then(async () => {
+      if (await saveCheckpoint(this.tableId, cp, records, this.savedSeq, history, notices)) this.savedSeq = Math.max(this.savedSeq, cp.seq);
+    });
   }
 
   /**

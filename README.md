@@ -83,6 +83,8 @@ Hand keys are kept in the browser's localStorage for the last few hands, so a re
 
 A message this browser owes (its hand key, shuffle pass, tokens or muck) counts as sent only once it has gone out, and after a dropped connection it is sent again, exactly as signed, if the table is still waiting for it: a pass sent into a dying connection (a phone switching networks or apps) would otherwise never arrive, and the 30 s deadline would void the hand.
 
+**Checkpoints.** After each hand, the browser saves the records it has checked and its state between hands in IndexedDB (`client/src/game/checkpointStore.ts`). A reload picks up from there and asks the relay only for newer records, instead of replaying the whole night (several seconds by hand 100 on a laptop; longer on a tablet). The checkpoint is only that browser's own view: the other players check everything themselves, and **Verify session** re-checks every record from scratch. It's refused (and the browser replays from the start) if its records don't hash-link, belong to another table, rules or app build, or if the relay's next record doesn't link onto it.
+
 ## Records and the chain
 
 Players sign **envelopes**: `{ v, table, hand, base, seat key, type, body }` plus an Ed25519 signature over the canonical encoding of the rest. The relay gives each envelope the next sequence number and its own timestamp, links it to the previous record by hash, and countersigns it, producing a **record**. Records form one hash chain per table.

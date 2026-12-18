@@ -16,6 +16,7 @@ import {
 } from './protocol.js';
 import { type CardCryptoBackend, type CryptoVerdict, CryptoRunner, NeedCrypto } from './cardcrypto.js';
 import { hashOf } from './sig.js';
+import { handInProgress } from './engine.js';
 
 /**
  * A client's view of one table: the checked record chain plus the game state it produces.
@@ -41,7 +42,7 @@ export interface VerdictCache {
 }
 
 export class TableSession {
-  readonly chain: Chain;
+  chain: Chain;
   ps: ProtocolState;
   halt: Halt | null = null;
 
@@ -115,10 +116,54 @@ export class TableSession {
     return { kind: 'halted', halt, result };
   }
 
+  /**
+   * A checkpoint of this browser's view, to pick up from after a reload instead of replaying the
+   * whole session: only between hands (a hand in progress needs the crypto state it built, which
+   * isn't saved), never on a halted table. Everything in it came from records this browser checked.
+   */
+  checkpoint(): Checkpoint | null {
+    if (this.halt || this.ps.halted || this.ps.host === null || handInProgress(this.ps.table)) return null;
+    return { v: CHECKPOINT_V, rules: RULES_VERSION, table: this.tableId, seq: this.chain.length, lastHash: this.chain.lastHash, ps: this.ps };
+  }
+
+  /**
+   * Pick up from a checkpoint and the records up to it (this browser's own, saved after it checked
+   * them). False, changing nothing, if they don't belong together or to this table and rules: then
+   * replay from the start as before. The relay's next record must link onto the restored chain, as
+   * any record must.
+   */
+  restore(cp: Checkpoint, records: readonly RelayRecord[]): boolean {
+    if (this.chain.length || this.ps.lastSeq >= 0) return false;
+    if (cp?.v !== CHECKPOINT_V || cp.rules !== RULES_VERSION || cp.table !== this.tableId) return false;
+    if (records.length !== cp.seq || cp.ps?.lastSeq !== cp.seq - 1 || cp.ps.tableId !== this.tableId) return false;
+    if (!this.chain.restore(records)) return false;
+    if (this.chain.lastHash !== cp.lastHash) {
+      // Built and checked, but not what the checkpoint was made on: start over empty.
+      this.chain = new Chain(this.tableId);
+      return false;
+    }
+    this.ps = structuredClone(cp.ps);
+    return true;
+  }
+
   /** Everything needed to check this session offline. */
   export(): SessionFile {
     return { format: 'fairpoker-session', v: 1, table: this.tableId, records: [...this.chain.records] };
   }
+}
+
+/** Bumped whenever ProtocolState changes shape: older checkpoints are then ignored. */
+const CHECKPOINT_V = 1;
+
+export interface Checkpoint {
+  v: number;
+  rules: number;
+  table: string;
+  /** Records it covers: seq 0 to seq - 1. */
+  seq: number;
+  /** Hash of the last of them. */
+  lastHash: string;
+  ps: ProtocolState;
 }
 
 export interface SessionFile {
