@@ -81,6 +81,8 @@ The primitives are [ziffle](https://crates.io/crates/ziffle) 0.1.0, the official
 
 Hand keys are kept in the browser's localStorage for the last few hands, so a reload mid-hand can carry on. Closing the tab while still owing tokens asks first: leaving forfeits the hand. After folding, once the board tokens are sent, it doesn't ask.
 
+A message this browser owes (its hand key, shuffle pass, tokens or muck) counts as sent only once it has gone out, and after a dropped connection it is sent again, exactly as signed, if the table is still waiting for it: a pass sent into a dying connection (a phone switching networks or apps) would otherwise never arrive, and the 30 s deadline would void the hand.
+
 ## Records and the chain
 
 Players sign **envelopes**: `{ v, table, hand, base, seat key, type, body }` plus an Ed25519 signature over the canonical encoding of the rest. The relay gives each envelope the next sequence number and its own timestamp, links it to the previous record by hash, and countersigns it, producing a **record**. Records form one hash chain per table.

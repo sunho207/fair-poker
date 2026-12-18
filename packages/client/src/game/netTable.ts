@@ -604,6 +604,10 @@ export class NetTable implements TableController {
     ws.onclose = () => {
       if (this.ws !== ws || this.destroyed) return;
       this.ws = null;
+      // What went out on this connection may never have reached the relay. After reconnecting, a wait
+      // that still names this seat is owed again: its message is resent exactly as signed (SentLog,
+      // stored hand keys), so a resend can never be a second, different answer.
+      this.dutiesDone.clear();
       this.status = 'reconnecting';
       this.refresh();
       const ms = Math.min(5000, 500 * 2 ** this.retry++);
@@ -1125,16 +1129,16 @@ export class NetTable implements TableController {
           key = { secret: k.secret, public: k.public, proof: k.proof };
           saveHandKey(this.tableId, handNo, key);
         }
-        this.dutiesDone.add(duty);
-        void this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo);
+        if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo)) this.dutiesDone.add(duty);
       } else if (w.kind === 'pass' && w.seat === seat && mh) {
-        this.dutiesDone.add(duty);
-        // The SentLog resends a pass made before a reload; only make one if there is none.
+        // The SentLog resends a pass made before (a reload, a lost connection); only make one if there is none.
+        let sent: boolean;
         if (!this.sent.has(`SHUFFLE|${w.anchorHash}`)) {
           const h = await runner.sealed(mh.hand);
           const pass = await cw.shuffle(h);
-          await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
-        } else await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
+          sent = await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
+        } else sent = await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
+        if (sent) this.dutiesDone.add(duty);
       } else if ((w.kind === 'shares' && w.owed[seat]) || (w.kind === 'show' && w.seat === seat)) {
         if (!mh) return;
         const positions = w.kind === 'shares' ? w.owed[seat]! : w.positions;
@@ -1142,13 +1146,13 @@ export class NetTable implements TableController {
         // At the showdown, the player shows or mucks: their tap, or after a moment the default.
         const choice = w.kind === 'show' && !resend ? this.showdownChoice(w.key, seat) : 'show';
         if (choice === null) return;
-        this.dutiesDone.add(duty);
         if (resend) {
-          await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand); // resends what was signed
+          // Resends what was signed (a share, or a muck).
+          if (await this.send('SHARE', { tokens: [] }, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
           return;
         }
         if (w.kind === 'show' && choice === 'muck') {
-          await this.send('MUCK', {}, w.anchorHash, mh.hand);
+          if (await this.send('MUCK', {}, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
           return;
         }
         const key = loadHandKey(this.tableId, mh.hand);
@@ -1160,7 +1164,7 @@ export class NetTable implements TableController {
           const t = await cw.revealToken(h, position, key.secret, player);
           tokens.push({ position, token: b64url(t.token), proof: b64url(t.proof) });
         }
-        await this.send('SHARE', { tokens }, w.anchorHash, mh.hand);
+        if (await this.send('SHARE', { tokens }, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
       }
     } catch (e) {
       console.warn('[table] crypto duty failed:', e);
