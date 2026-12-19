@@ -20,5 +20,7 @@ export function noticeText(n: TableNotice, fmt: Fmt): string {
       return `Blinds stay at ${fmt(n.smallBlind)}/${fmt(n.bigBlind)}`;
     case 'blinds':
       return `Blinds are now ${fmt(n.smallBlind)}/${fmt(n.bigBlind)}`;
+    case 'practice':
+      return n.on ? 'Practice mode: this game won’t be saved' : 'Practice mode off: this game will be saved';
   }
 }

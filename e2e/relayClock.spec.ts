@@ -42,7 +42,8 @@ test('a relay clock that runs ahead of a browser halts the table there, and hone
   await expect.poll(async () => (await debug(b.page)).phase, { timeout: 60_000 }).toBe('BET');
 
   // Ben's clock stands still; the relay's (and Ava's) keeps going. Ava keeps playing.
-  await b.page.clock.pauseAt(await b.page.evaluate(() => Date.now()));
+  // (A moment ahead: the page's clock moves on while this call travels, and can't be paused in the past.)
+  await b.page.clock.pauseAt((await b.page.evaluate(() => Date.now())) + 500);
   const started = Date.now();
   while (!(await b.page.locator('.halt-banner').isVisible()) && Date.now() - started < 60_000) {
     await a.page.keyboard.press('c').catch(() => {});

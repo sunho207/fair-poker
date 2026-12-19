@@ -250,3 +250,33 @@ function slugify(name: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
 }
+
+/** Workers rate limiting (a `[[ratelimits]]` binding). */
+export interface Limiter {
+  limit(o: { key: string }): Promise<{ success: boolean }>;
+}
+
+/**
+ * May this visitor create another table? Each visitor (by IP) gets a few new tables a minute. A
+ * visitor on this machine (wrangler dev, the browser tests) isn't limited: deployed, Cloudflare
+ * never reports a loopback address.
+ */
+export async function mayCreateTable(limiter: Limiter | undefined, ip: string | null): Promise<boolean> {
+  if (!limiter || !ip || /^(127\.|::1$|::ffff:127\.)/.test(ip)) return true;
+  return (await limiter.limit({ key: ip })).success;
+}
+
+/**
+ * The records that fit the archive's limit for one table: from `from` on, while the archived bytes
+ * (`bytes` so far) stay within `max`. `full` once a record didn't fit: nothing more is archived.
+ */
+export function withinArchiveLimit(records: readonly RelayRecord[], bytes: number, max: number): { records: RelayRecord[]; bytes: number; full: boolean } {
+  const fit: RelayRecord[] = [];
+  for (const rec of records) {
+    const size = JSON.stringify(rec).length;
+    if (bytes + size > max) return { records: fit, bytes, full: true };
+    fit.push(rec);
+    bytes += size;
+  }
+  return { records: fit, bytes, full: false };
+}

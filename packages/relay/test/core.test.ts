@@ -10,7 +10,7 @@ import {
   recordHash,
   signEnvelope,
 } from '@fairpoker/core';
-import { MemoryStore, RelayCore, TICK_INTERVAL_MS, parseFrame } from '../src/core';
+import { MemoryStore, RelayCore, TICK_INTERVAL_MS, mayCreateTable, parseFrame, withinArchiveLimit } from '../src/core';
 
 async function relay(clock: () => number = Date.now) {
   return new RelayCore('t', await newSigner(), new MemoryStore(), [], null, clock);
@@ -156,5 +156,48 @@ describe('records kept in storage', () => {
     expect('rec' in r && r.rec.seq).toBe(hashes.length);
     expect('rec' in r && r.rec.prev).toBe(hashes.at(-1));
     expect(await woken.get(hashes[1]!)).toEqual(store.records[1]);
+  });
+});
+
+describe('relay limits', () => {
+  const limiter = (allow: number) => {
+    const seen = new Map<string, number>();
+    return {
+      async limit({ key }: { key: string }) {
+        seen.set(key, (seen.get(key) ?? 0) + 1);
+        return { success: seen.get(key)! <= allow };
+      },
+    };
+  };
+
+  it('lets each visitor create a few tables, then refuses', async () => {
+    const l = limiter(2);
+    expect(await mayCreateTable(l, '203.0.113.7')).toBe(true);
+    expect(await mayCreateTable(l, '203.0.113.7')).toBe(true);
+    expect(await mayCreateTable(l, '203.0.113.7')).toBe(false);
+    expect(await mayCreateTable(l, '198.51.100.1')).toBe(true);
+  });
+
+  it('never limits this machine, an unknown visitor, or a relay without the binding', async () => {
+    const l = limiter(0);
+    for (const ip of ['127.0.0.1', '::1', '::ffff:127.0.0.1', null]) expect(await mayCreateTable(l, ip)).toBe(true);
+    expect(await mayCreateTable(undefined, '203.0.113.7')).toBe(true);
+    expect(await mayCreateTable(l, '203.0.113.7')).toBe(false);
+  });
+
+  it('archives records while they fit the limit, then stops for good', async () => {
+    const core = await relay();
+    const host = await newSigner();
+    await create(core, host);
+    for (let i = 0; i < 5; i++) await core.tick().catch(() => null);
+    const recs = await core.store.read(0, core.count);
+    const sizes = recs.map((r) => JSON.stringify(r).length);
+    const all = withinArchiveLimit(recs, 0, Infinity);
+    expect(all).toEqual({ records: recs, bytes: sizes.reduce((a, b) => a + b, 0), full: false });
+    const first = withinArchiveLimit(recs, 100, 100 + sizes[0]! + 1);
+    expect(first.records).toEqual(recs.slice(0, 1));
+    expect(first.bytes).toBe(100 + sizes[0]!);
+    expect(first.full).toBe(recs.length > 1);
+    expect(withinArchiveLimit(recs, 0, sizes[0]! - 1)).toEqual({ records: [], bytes: 0, full: true });
   });
 });

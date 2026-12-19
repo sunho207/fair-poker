@@ -77,6 +77,8 @@ export interface OnlineInfo {
   /** Whether the host could start now (two or more seated). */
   canStart: boolean;
   readyCheck: boolean;
+  /** A practice game: the relay doesn't archive it. */
+  practice: boolean;
   /** Between hands with a ready check: seats not yet ready (empty once everyone is). Null otherwise. */
   waitingForReady: number[] | null;
   /** Seats that pressed Ready for the next hand. */
@@ -535,6 +537,10 @@ export class NetTable implements TableController {
     void this.send('SET_BLINDS', { smallBlind, bigBlind });
   }
 
+  setPractice(on: boolean): void {
+    void this.send('PRACTICE', { on });
+  }
+
   rebuy(): void {
     void this.send('REBUY', {});
   }
@@ -965,6 +971,7 @@ export class NetTable implements TableController {
       freeSeats,
       canStart: ps.pubs.filter(Boolean).length >= 2,
       readyCheck: ps.readyCheck,
+      practice: !!ps.practice,
       // Between hands at a ready check table: who the next deal is waiting for.
       waitingForReady:
         ps.readyCheck && ps.started && ps.table.hand !== null && !handInProgress(ps.table) && !ps.halted

@@ -155,7 +155,7 @@ export class TableSession {
 }
 
 /** Bumped whenever ProtocolState changes shape: older checkpoints are then ignored. */
-const CHECKPOINT_V = 2;
+const CHECKPOINT_V = 3;
 
 export interface Checkpoint {
   v: number;
