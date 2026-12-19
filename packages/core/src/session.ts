@@ -123,6 +123,8 @@ export class TableSession {
    */
   checkpoint(): Checkpoint | null {
     if (this.halt || this.ps.halted || this.ps.host === null || handInProgress(this.ps.table)) return null;
+    // Nor once the next hand's deck is being built: its verified state isn't saved either.
+    if (this.ps.next?.mh.keys.length) return null;
     return { v: CHECKPOINT_V, rules: RULES_VERSION, table: this.tableId, seq: this.chain.length, lastHash: this.chain.lastHash, ps: this.ps };
   }
 
@@ -153,7 +155,7 @@ export class TableSession {
 }
 
 /** Bumped whenever ProtocolState changes shape: older checkpoints are then ignored. */
-const CHECKPOINT_V = 1;
+const CHECKPOINT_V = 2;
 
 export interface Checkpoint {
   v: number;

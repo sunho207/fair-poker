@@ -220,8 +220,9 @@ test('a player who stalls is timed out by the relay clock, and never before a ti
   allowTicks = true;
   await expect.poll(async () => (await debug(host.page)).toAct, { timeout: 10_000 }).not.toBe(staller);
   now = await debug(host.page);
-  // The guest shows the same records once its deal animation has played.
-  await expect.poll(async () => (await debug(guest.page)).seq, { timeout: 10_000 }).toBe(now.seq);
+  // The guest shows the same records once its deal animation has played (and more may follow at once:
+  // the next hand's deck is built as soon as this one ends).
+  await expect.poll(async () => (await debug(guest.page)).seq, { timeout: 10_000 }).toBeGreaterThanOrEqual(now.seq);
   // Facing the big blind preflop, a timeout folds: the hand is over and the next one is queued.
   await expect(host.page.locator('.seat .seat-action, .seat .seat-name').filter({ hasText: /Timed out|Fold/ }).first()).toBeVisible({ timeout: 5000 }).catch(() => {});
   expect(now.hand).toBeGreaterThanOrEqual(start.hand);

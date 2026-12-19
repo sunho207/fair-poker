@@ -195,7 +195,12 @@ test('a player who folds and closes the app owes nothing: the hand plays out at 
     expect(Date.now() - t0, 'never folded').toBeLessThan(120_000);
     const d = await debug(a.page);
     if (d.phase === 'BET' && d.queue === 0 && d.toAct === aSeat) await a.page.keyboard.press('r');
+    // Cal presses once his own screen shows his turn (a key pressed while it still deals is lost).
     else if (d.phase === 'BET' && d.toAct === calSeat) {
+      if ((await debug(c.page)).queue > 0) {
+        await a.page.waitForTimeout(100);
+        continue;
+      }
       const facing = await c.page.evaluate(() => {
         const t = (window as unknown as { __fairpoker: { ps: { table: { hand: { currentBet: number; players: ({ streetBet: number } | null)[]; toAct: number } } } } }).__fairpoker.ps.table;
         return t.hand.currentBet > t.hand.players[t.hand.toAct]!.streetBet;

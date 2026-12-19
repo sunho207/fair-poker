@@ -203,6 +203,13 @@ function withHand(history: TableSnapshot['history'], state: TableState): TableSn
 }
 
 
+/** A DEAL the table refused as too early is sent again after this long. */
+const DEAL_RETRY_MS = 1000;
+/** The dealer deals by this long after the start time even if its screen hasn't shown the shuffle; the backups start then. */
+const DEAL_ANYWAY_MS = 6000;
+/** Between one backup dealer and the next. */
+const DEAL_BACKUP_MS = 3000;
+
 /** Auto ready leaves a hand's result on screen at least this long before saying ready. */
 const RESULT_MIN_MS = 3000;
 
@@ -784,6 +791,8 @@ export class NetTable implements TableController {
       }
     }
     if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub) console.warn('[table] your message was ignored:', r.reason);
+    // Our DEAL was stamped a moment before the start time: deal again (any other refusal means it's dealt).
+    if (r.outcome === 'IGNORE' && rec.env?.pub === this.pub && rec.env.type === 'DEAL' && /too early/.test(r.reason ?? '')) this.dealRefused = true;
     if (animate) this.enqueue(r.steps);
     this.noteChanges(before, animate);
     if (animate) this.pump();
@@ -1071,13 +1080,15 @@ export class NetTable implements TableController {
     const waitingDeck =
       this.status === 'live' &&
       !this.queue.length &&
-      ((w?.kind === 'start' && this.relayNow() >= w.readyAt) || w?.kind === 'keys' || w?.kind === 'pass');
+      ((w?.kind === 'start' && (this.ps.next ? this.resultSeen() : this.relayNow() >= w.readyAt)) || w?.kind === 'keys' || w?.kind === 'pass');
     const deckQueued = this.queue.some((s) => s.event?.type === 'DECK_READY');
     if (waitingDeck && !this.snapshot.shuffling) {
       this.shuffleShownAt = Date.now();
       this.update({ shuffling: true });
     }
     else if (!waitingDeck && !deckQueued && this.snapshot.shuffling) this.update({ shuffling: false });
+    // Between hands the next deck may be built with nothing waited for (a ready check still open).
+    if (!w && this.ps.next && this.status === 'live') void this.mentalDuties();
     if (!w || this.status !== 'live') return;
     const now = this.relayNow();
     void this.mentalDuties();
@@ -1124,7 +1135,7 @@ export class NetTable implements TableController {
       const player = mh.keys.findIndex((k) => k.seat === seat);
       if (!key || player < 0) return;
       const cw = cryptoWorker();
-      const h = await this.session.crypto!.handle(mh.hand);
+      const h = await this.session.crypto!.handle(mh.hand, mh.deckId);
       const tokens = [];
       for (const position of positions) {
         const tk = await cw.revealToken(h, position, key.secret, player);
@@ -1216,7 +1227,7 @@ export class NetTable implements TableController {
         const key = loadHandKey(this.tableId, mh.hand);
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (key && player >= 0) {
-          const h = await runner.handle(mh.hand);
+          const h = await runner.handle(mh.hand, mh.deckId);
           const cards: Card[] = [];
           for (const position of holePositions(mh.order, seat)) {
             const t = await cw.revealToken(h, position, key.secret, player);
@@ -1226,24 +1237,65 @@ export class NetTable implements TableController {
           this.refresh();
         }
       }
+      // Between hands (rules 6): our part of the next hand's deck, built while the result is shown.
+      const next = this.ps.next;
+      if (next && next.mh.order.includes(seat)) {
+        const nmh = next.mh;
+        if (!nmh.keys.some((k) => k.seat === seat)) {
+          const duty = `next-key|${next.anchorHash}`;
+          if (!this.dutiesDone.has(duty)) {
+            // The same key as for any earlier deck of this hand (one thrown away when the players changed).
+            const key = await this.handKey(nmh.hand);
+            if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, next.anchorHash, nmh.hand)) this.dutiesDone.add(duty);
+          }
+        } else if (nmh.keys.length === nmh.order.length && nmh.order[nmh.passes] === seat) {
+          const duty = `next-pass|${next.passBase}`;
+          if (!this.dutiesDone.has(duty)) {
+            let sent: boolean;
+            if (!this.sent.has(`SHUFFLE|${next.passBase}`)) {
+              const pass = await cw.shuffle(await runner.sealed(nmh.hand, nmh.deckId));
+              sent = await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, next.passBase, nmh.hand);
+            } else sent = await this.send('SHUFFLE', { deck: '', proof: '' }, next.passBase, nmh.hand);
+            if (sent) this.dutiesDone.add(duty);
+          }
+        }
+      }
       if (!w) return;
       const duty = `${w.key}|${w.anchorHash}`;
       if (this.dutiesDone.has(duty)) return;
       const now = this.relayNow();
-      if ((w.kind === 'start' && now >= w.readyAt && eligibleSeats(this.ps.table).includes(seat)) || (w.kind === 'keys' && w.seats.includes(seat))) {
-        const handNo = w.hand;
-        let key = loadHandKey(this.tableId, handNo);
-        if (!key) {
-          const k = await cw.keygen(handContext(this.tableId, handNo));
-          key = { secret: k.secret, public: k.public, proof: k.proof };
-          saveHandKey(this.tableId, handNo, key);
+      if (w.kind === 'start' && now >= w.readyAt && next?.mh.order.includes(seat)) {
+        // The deck was built while the result was up: one player deals it, with a single DEAL. That's
+        // the first in the next hand's order who is online (every browser works out the same one),
+        // once its screen has played the shuffle. Should it not have dealt by DEAL_ANYWAY_MS after the
+        // start time (gone, or its screen stuck), the next online player in order deals, and so on,
+        // DEAL_BACKUP_MS apart. Never our hand key here: it is often the very message we sent for
+        // the deck (same hand, same base), and would be ignored as a duplicate.
+        const online = next.mh.order.filter((s) => {
+          const pub = this.ps.pubs[s];
+          return !!pub && (pub === this.pub || this.online.has(pub));
+        });
+        const rank = Math.max(0, online.indexOf(seat));
+        const shuffled = this.snapshot.shuffling && !this.queue.length && Date.now() - this.shuffleShownAt >= shuffleMs();
+        const due = rank === 0 ? shuffled || now >= w.readyAt + DEAL_ANYWAY_MS : now >= w.readyAt + DEAL_ANYWAY_MS + (rank - 1) * DEAL_BACKUP_MS;
+        if (!due) return;
+        // Once per start: sent again only if the table refused it (stamped a moment before the start
+        // time, as the relay's clock can lag under load; see dealRefused).
+        if (this.dealFor === w.anchorHash && !this.dealRefused) return;
+        if (this.dealRefused && Date.now() - this.dealSentAt < DEAL_RETRY_MS) return;
+        if (await this.send('DEAL', {}, w.anchorHash, w.hand)) {
+          this.dealFor = w.anchorHash;
+          this.dealRefused = false;
+          this.dealSentAt = Date.now();
         }
-        if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, handNo)) this.dutiesDone.add(duty);
+      } else if ((w.kind === 'start' && now >= w.readyAt && eligibleSeats(this.ps.table).includes(seat)) || (w.kind === 'keys' && w.seats.includes(seat))) {
+        const key = await this.handKey(w.hand);
+        if (await this.send('HAND_KEY', { publicKey: b64url(key.public), proof: b64url(key.proof) }, w.anchorHash, w.hand)) this.dutiesDone.add(duty);
       } else if (w.kind === 'pass' && w.seat === seat && mh) {
         // The SentLog resends a pass made before (a reload, a lost connection); only make one if there is none.
         let sent: boolean;
         if (!this.sent.has(`SHUFFLE|${w.anchorHash}`)) {
-          const h = await runner.sealed(mh.hand);
+          const h = await runner.sealed(mh.hand, mh.deckId);
           const pass = await cw.shuffle(h);
           sent = await this.send('SHUFFLE', { deck: b64url(pass.deck), proof: b64url(pass.proof) }, w.anchorHash, mh.hand);
         } else sent = await this.send('SHUFFLE', { deck: '', proof: '' }, w.anchorHash, mh.hand);
@@ -1267,7 +1319,7 @@ export class NetTable implements TableController {
         const key = loadHandKey(this.tableId, mh.hand);
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (!key || player < 0) return; // our key is gone (storage cleared): the deadline will fault us
-        const h = await runner.handle(mh.hand);
+        const h = await runner.handle(mh.hand, mh.deckId);
         const tokens = [];
         for (const position of positions) {
           const t = await cw.revealToken(h, position, key.secret, player);
@@ -1280,6 +1332,33 @@ export class NetTable implements TableController {
     } finally {
       this.dutyBusy = false;
     }
+  }
+
+  /**
+   * Between hands at a table that builds the next deck early: has this screen shown the last result
+   * for RESULT_MIN_MS (then the shuffle plays)? Yes if it showed none (the first hand, or caught up
+   * from elsewhere).
+   */
+  private resultSeen(): boolean {
+    const hand = this.ps.table.hand;
+    const shown = this.resultShown;
+    if (!hand || !shown || shown.hand !== hand.number) return true;
+    return Date.now() - shown.at >= RESULT_MIN_MS;
+  }
+
+  /** The start (its anchor) this browser sent DEAL for, when, and whether the table refused it. */
+  private dealFor: string | null = null;
+  private dealSentAt = 0;
+  private dealRefused = false;
+
+  /** This browser's hand key for `hand` (made once, and kept so a reload can carry on). */
+  private async handKey(hand: number): Promise<{ secret: Uint8Array; public: Uint8Array; proof: Uint8Array }> {
+    const saved = loadHandKey(this.tableId, hand);
+    if (saved) return saved;
+    const k = await cryptoWorker().keygen(handContext(this.tableId, hand));
+    const key = { secret: k.secret, public: k.public, proof: k.proof };
+    saveHandKey(this.tableId, hand, key);
+    return key;
   }
 
   /**
@@ -1338,7 +1417,7 @@ export class NetTable implements TableController {
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (!key || player < 0) return;
         // Still the last hand's verified state (no new hand has started): its handle.
-        const h = await this.session.crypto!.handle(offer.hand);
+        const h = await this.session.crypto!.handle(offer.hand, mh.deckId);
         const cw = cryptoWorker();
         const tokens = [];
         for (const position of holePositions(mh.order, seat)) {

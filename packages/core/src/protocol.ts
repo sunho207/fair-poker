@@ -1,6 +1,6 @@
 import { type Card, fullDeck } from './cards.js';
 import type { RelayRecord, SignedEnvelope } from './chain.js';
-import { apply, createTable, eligibleSeats, handInProgress, legalActions, validateConfig } from './engine.js';
+import { apply, createTable, eligibleSeats, handInProgress, legalActions, nextDealOrder, validateConfig } from './engine.js';
 import { type CryptoRequest, type CryptoVerdict, NeedCrypto } from './cardcrypto.js';
 import { canonicalize, hashOf } from './sig.js';
 import type { Action, EngineEvent, HandResult, TableConfig, TableState } from './types.js';
@@ -34,10 +34,18 @@ export const PROTOCOL_VERSION = 2;
  * won't play at it: two browsers applying different rules to the same moves could disagree on the
  * money. Tables made before this existed are rules 0.
  */
-export const RULES_VERSION = 5;
+export const RULES_VERSION = 6;
+
+/** Rules 6: the next hand's deck is built between hands, while the last result is shown. */
+const EARLY_DECK_RULES = 6;
 
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
+/**
+ * Rules 6: time between one hand ending and the earliest the next can be dealt. The deck is built
+ * meanwhile, and browsers deal once their screens have shown the result and the shuffle.
+ */
+export const EARLY_DECK_NEXT_HAND_MS = 3000;
 /** Time between the host starting the game and the first shuffle. */
 export const FIRST_HAND_MS = 1200;
 
@@ -97,6 +105,11 @@ export interface Bodies {
   DEAL_NOW: Record<string, never>;
   /** Host only: the blinds from the next hand on (the current ones cancel a change not yet dealt). */
   SET_BLINDS: { smallBlind: number; bigBlind: number };
+  /**
+   * Rules 6: deal the next hand now (at or after its start time), from the deck built for it between
+   * hands. Any seat that would be dealt in may send it; the first one deals.
+   */
+  DEAL: Record<string, never>;
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
   END: Record<string, never>;
   /** Not seated: this is the player at `seat`, on a new device. The host must allow it. */
@@ -244,6 +257,24 @@ export interface MentalHand {
   order: number[];
   /** Seats that have sent the shares owed in the current phase (keyed by phase). */
   shared: Record<string, number[]>;
+  /** Rules 6: a deck built between hands is named by the seq of the record that started it. */
+  deckId?: number;
+}
+
+/**
+ * Rules 6: the next hand's deck, built between hands while the last result is shown. Its players
+ * send their hand keys, then shuffle in order, with no deadline (nothing is owed yet). The hand is
+ * dealt from it if the same players are dealt in; if anyone sits out, leaves, joins or comes back
+ * first, it's thrown away and a new one is started for the new players.
+ */
+export interface NextDeck {
+  mh: MentalHand;
+  /** The record that started it: hand keys for it name it as their `base`. */
+  anchorHash: string;
+  /** The record after which the next pass is due (the last key or pass): that pass names it as its `base`. */
+  passBase: string;
+  /** Keys plus passes accepted, as of `passBase`. */
+  steps: number;
 }
 
 export interface ProtocolState {
@@ -268,6 +299,8 @@ export interface ProtocolState {
   mh: MentalHand | null;
   /** Mental: the last finished hand's, until the next one starts (for a winner who shows after it). */
   lastMh: MentalHand | null;
+  /** Rules 6: the next hand's deck, being built between hands; null when none is. */
+  next: NextDeck | null;
   table: TableState;
   /** Sender key per seat. */
   pubs: (string | null)[];
@@ -334,6 +367,7 @@ export function initialProtocolState(tableId: string): ProtocolState {
     ready: [],
     mh: null,
     lastMh: null,
+    next: null,
     table: createTable(EMPTY_CONFIG),
     pubs: [],
     wait: null,
@@ -398,7 +432,9 @@ export function applyRecord(prev: ProtocolState, rec: RelayRecord, hash: string,
     },
     fault(seat, why) {
       cryptoFault = why;
-      run({ type: 'FAULT', seats: [seat], reason: why });
+      // A bad proof for the next hand's deck, between hands: sit the seat out (the deck is then rebuilt without it).
+      if (!handInProgress(ps.table)) run({ type: 'SIT_OUT', seat });
+      else run({ type: 'FAULT', seats: [seat], reason: why });
     },
   };
   const handBefore = ps.table.hand;
@@ -447,6 +483,7 @@ export function applyRecord(prev: ProtocolState, rec: RelayRecord, hash: string,
 
   const hand = ps.table.hand;
   if (wasLive && hand && hand.number === handBefore!.number && hand.phase === 'COMPLETE') recordHand(ps, hash);
+  nextDeck(ps, rec, hash);
   updateLedger(prev, ps, steps);
   return { state: ps, outcome, reason, steps };
 }
@@ -473,7 +510,7 @@ export function haltTable(prev: ProtocolState, reason: string): RecordResult {
 }
 
 /** Types where a seat answers one decision once, and the key that decision is known by. */
-function decisionKey(env: SignedEnvelope | Envelope): string | null {
+function decisionKey(env: SignedEnvelope | Envelope, rules: number): string | null {
   switch (env.type) {
     case 'ACT':
     case 'SHUFFLE':
@@ -481,7 +518,9 @@ function decisionKey(env: SignedEnvelope | Envelope): string | null {
     case 'SIGN_HAND':
       return `${env.type}|${env.pub}|${(env.body as Bodies['SIGN_HAND']).hand}`;
     case 'HAND_KEY':
-      return `${env.type}|${env.pub}|${env.hand}`;
+      // Rules 6: a key for a deck that was thrown away is sent again for the new one (the same key,
+      // naming the new deck's start as its base): a decision per deck.
+      return rules >= EARLY_DECK_RULES ? `${env.type}|${env.pub}|${env.hand}|${env.base}` : `${env.type}|${env.pub}|${env.hand}`;
     // SHOW_CARDS isn't one either: nothing is at stake after the hand, and once shown, another is ignored.
     // FOLD_SHARES isn't a decision: a seat's token for a card is always the same, every one is
     // proven, and once sent nothing more is owed (a second message is ignored).
@@ -499,7 +538,7 @@ function decisionKey(env: SignedEnvelope | Envelope): string | null {
  * 'duplicate' for an exact repeat, or null.
  */
 function equivocation(ps: ProtocolState, env: Envelope): string | null {
-  const key = decisionKey(env);
+  const key = decisionKey(env, ps.rules);
   if (!key) return null;
   let body: string;
   try {
@@ -559,7 +598,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     ps.rules = Number.isSafeInteger(b.rules) ? b.rules! : 0;
     ps.name = String(b.name ?? '').slice(0, 40) || 'Poker night';
     const gap = Number(b.nextHandMs);
-    ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : DEFAULT_NEXT_HAND_MS;
+    ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : ps.rules >= EARLY_DECK_RULES ? EARLY_DECK_NEXT_HAND_MS : DEFAULT_NEXT_HAND_MS;
     ps.readyCheck = b.readyCheck === true;
     if (b.cards !== 'mental') ignore('only mental poker tables exist');
     ps.table = createTable(b.config);
@@ -597,6 +636,8 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       return;
     case 'SHUFFLE':
       return mentalPass(ps, env, seat, run, crypto);
+    case 'DEAL':
+      return mentalDeal(ps, env, seat, run);
     case 'ACT': {
       if (seat === null) ignore('not seated');
       const w = ps.wait;
@@ -994,42 +1035,126 @@ function isB64(x: unknown, max = 16_384): x is string {
   return typeof x === 'string' && x.length > 0 && x.length <= max && /^[A-Za-z0-9_-]+$/.test(x);
 }
 
-/** HAND_KEY: the first at or after the deal time starts the hand; each seat dealt in sends one. */
+/**
+ * HAND_KEY: the first at or after the deal time starts the hand; each seat dealt in sends one.
+ * Rules 6: between hands, a key for the next hand's deck (naming the deck's start as its base).
+ */
 function mentalKey(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
   if (seat === null) ignore('not seated');
   const b = env.body as Bodies['HAND_KEY'];
   if (!isB64(b?.publicKey, 100) || !isB64(b?.proof, 400)) ignore('malformed hand key');
   const w = ps.wait;
-  if (w?.kind === 'start') {
-    if (env.hand !== w.hand) ignore('stale hand key');
-    if (ps.lastTs < w.readyAt) ignore('too early for the next hand');
+  const next = ps.next;
+  if (w?.kind === 'start' && env.hand === w.hand && ps.lastTs >= w.readyAt) {
     if (!eligibleSeats(ps.table).includes(seat)) ignore('not dealt in');
-    run({ type: 'START_HAND' });
-    ps.ready = [];
-    ps.mh = { hand: ps.table.handNumber, keys: [], passes: 0, order: dealOrder(ps.table), shared: {} };
-    pruneSigned(ps);
+    dealHand(ps, run);
+    // Its key may already be in, from the deck built between hands.
+    if (ps.mh!.keys.some((k) => k.seat === seat)) return;
+  } else if (next && env.hand === next.mh.hand && env.base === next.anchorHash) {
+    if (!next.mh.order.includes(seat)) ignore('not in the next hand');
+    if (next.mh.keys.some((k) => k.seat === seat)) ignore('already sent');
+    return addKey(next.mh, seat, b, crypto);
+  } else if (next && env.hand === next.mh.hand) {
+    ignore('for a deck that was replaced');
+  } else if (w?.kind === 'start' && env.hand === w.hand) {
+    ignore('too early for the next hand');
   } else if (w?.kind !== 'keys' || env.hand !== w.hand || !w.seats.includes(seat)) {
     ignore('not waiting for your hand key');
   }
-  const mh = ps.mh!;
-  const v = crypto.check({ op: 'key', hand: mh.hand, publicKey: b.publicKey, proof: b.proof });
+  addKey(ps.mh!, seat, b, crypto);
+}
+
+function addKey(mh: MentalHand, seat: number, b: Bodies['HAND_KEY'], crypto: Crypto): void {
+  const v = crypto.check({ op: 'key', hand: mh.hand, deckId: mh.deckId, publicKey: b.publicKey, proof: b.proof });
   if (!v.ok) return crypto.fault(seat, `bad hand key: ${v.error}`);
   mh.keys.push({ seat, publicKey: b.publicKey });
 }
 
-/** SHUFFLE on a mental table: the next pass in order, proven against the current deck. */
+/**
+ * Start the next hand. Rules 6: from the deck built between hands if the same seats are dealt in
+ * (what's still missing is then owed as usual, with the usual deadlines), else from a new one.
+ */
+function dealHand(ps: ProtocolState, run: (e: EngineEvent) => void): void {
+  run({ type: 'START_HAND' });
+  ps.ready = [];
+  const order = dealOrder(ps.table);
+  const next = ps.next;
+  ps.next = null;
+  if (next && next.mh.hand === ps.table.handNumber && sameSeats(next.mh.order, order)) {
+    ps.mh = next.mh;
+    if (ps.mh.passes === order.length) run({ type: 'DECK_READY' });
+  } else {
+    ps.mh = { hand: ps.table.handNumber, keys: [], passes: 0, order, shared: {} };
+  }
+  pruneSigned(ps);
+}
+
+function sameSeats(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+/** DEAL (rules 6): the next hand's start, from a seat that will be dealt in, at or after its time. */
+function mentalDeal(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void): void {
+  if (ps.rules < EARLY_DECK_RULES) ignore('not on this table');
+  if (seat === null) ignore('not seated');
+  const w = ps.wait;
+  if (w?.kind !== 'start' || env.hand !== w.hand) ignore('not dealing now');
+  if (ps.lastTs < w.readyAt) ignore('too early for the next hand');
+  if (!eligibleSeats(ps.table).includes(seat)) ignore('not dealt in');
+  dealHand(ps, run);
+}
+
+/**
+ * Rules 6, after every record: keep the next hand's deck in step with who would be dealt in. Built
+ * only between hands, on a table that will deal again; started again whenever the seats change.
+ */
+function nextDeck(ps: ProtocolState, rec: RelayRecord, hash: string): void {
+  if (ps.rules < EARLY_DECK_RULES) return;
+  const t = ps.table;
+  const order = ps.started && !ps.ending && !ps.halted && !handInProgress(t) ? nextDealOrder(t) : [];
+  if (order.length < 2) {
+    ps.next = null;
+    return;
+  }
+  const hand = t.handNumber + 1;
+  const next = ps.next;
+  if (!next || next.mh.hand !== hand || !sameSeats(next.mh.order, order)) {
+    ps.next = { mh: { hand, keys: [], passes: 0, order, shared: {}, deckId: rec.seq }, anchorHash: hash, passBase: hash, steps: 0 };
+    return;
+  }
+  const steps = next.mh.keys.length + next.mh.passes;
+  if (steps !== next.steps) {
+    next.steps = steps;
+    next.passBase = hash;
+  }
+}
+
+/**
+ * SHUFFLE on a mental table: the next pass in order, proven against the current deck. Rules 6:
+ * between hands, the next pass for the next hand's deck (naming the record it followed as its base).
+ */
 function mentalPass(ps: ProtocolState, env: Envelope, seat: number | null, run: (e: EngineEvent) => void, crypto: Crypto): void {
   const w = ps.wait;
-  if (w?.kind !== 'pass' || w.seat !== seat) ignore('not your shuffle');
-  if (env.hand !== w.hand || env.base !== w.anchorHash) ignore('stale shuffle');
+  const next = ps.next;
+  let mh: MentalHand;
+  if (next && env.hand === next.mh.hand && w?.kind !== 'pass') {
+    mh = next.mh;
+    if (mh.keys.length < mh.order.length) ignore('not every key is in yet');
+    if (mh.passes >= mh.order.length || mh.order[mh.passes] !== seat) ignore('not your shuffle');
+    if (env.base !== next.passBase) ignore('stale shuffle');
+  } else {
+    if (w?.kind !== 'pass' || w.seat !== seat) ignore('not your shuffle');
+    if (env.hand !== w.hand || env.base !== w.anchorHash) ignore('stale shuffle');
+    mh = ps.mh!;
+  }
   const b = env.body as { deck?: unknown; proof?: unknown };
   if (!isB64(b?.deck, 6000) || !isB64(b?.proof, 9000)) ignore('malformed shuffle');
-  const mh = ps.mh!;
-  const v = crypto.check({ op: 'shuffle', hand: mh.hand, deck: b.deck, proof: b.proof });
-  if (!v.ok) return crypto.fault(seat, `bad shuffle: ${v.error}`);
+  const v = crypto.check({ op: 'shuffle', hand: mh.hand, deckId: mh.deckId, deck: b.deck, proof: b.proof });
+  if (!v.ok) return crypto.fault(seat!, `bad shuffle: ${v.error}`);
   mh.passes += 1;
-  // Every pass is in: the deck is final, the blinds go in, and hole-card shares are owed.
-  if (mh.passes === mh.order.length) run({ type: 'DECK_READY' });
+  // Every pass is in: the deck is final, the blinds go in, and hole-card shares are owed (for the
+  // next hand's deck, once it's dealt).
+  if (mh === ps.mh && mh.passes === mh.order.length) run({ type: 'DECK_READY' });
 }
 
 /** SHARE: tokens for exactly the positions owed now, each with a valid proof. */
@@ -1067,7 +1192,7 @@ function checkTokens(mh: MentalHand, env: Envelope, seat: number, positions: num
     ignore('shares for the wrong positions');
   const player = playerIndex(mh, seat);
   const checks = crypto.checkAll(
-    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, position: t.position, player, token: t.token, proof: t.proof })),
+    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, deckId: mh.deckId, position: t.position, player, token: t.token, proof: t.proof })),
   );
   const bad = checks.findIndex((v) => !v.ok);
   if (bad >= 0) {
@@ -1079,7 +1204,7 @@ function checkTokens(mh: MentalHand, env: Envelope, seat: number, positions: num
 }
 
 function openCards(mh: MentalHand, positions: number[], crypto: Crypto): Card[] {
-  return crypto.checkAll(positions.map((position) => ({ op: 'unmask' as const, hand: mh.hand, position }))).map((v) => {
+  return crypto.checkAll(positions.map((position) => ({ op: 'unmask' as const, hand: mh.hand, deckId: mh.deckId, position }))).map((v) => {
     if (!v.ok || v.card === undefined) throw new Error(`unmask failed after every share verified: ${v.ok ? 'no card' : v.error}`);
     return v.card as Card;
   });
@@ -1127,7 +1252,7 @@ function mentalShowCards(ps: ProtocolState, env: Envelope, seat: number | null, 
   if (sorted.some((t, i) => t.position !== positions[i] || !isB64(t.token, 100) || !isB64(t.proof, 300))) ignore('shares for the wrong positions');
   const player = playerIndex(mh, seat);
   const checks = crypto.checkAll(
-    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, position: t.position, player, token: t.token, proof: t.proof })),
+    sorted.map((t) => ({ op: 'token' as const, hand: mh.hand, deckId: mh.deckId, position: t.position, player, token: t.token, proof: t.proof })),
   );
   // A bad proof after the hand: nothing is at stake, so it's simply not shown.
   if (checks.some((v) => !v.ok)) ignore('bad share');

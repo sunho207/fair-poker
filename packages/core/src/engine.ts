@@ -94,6 +94,18 @@ export function eligibleSeats(state: TableState): number[] {
   return out;
 }
 
+/**
+ * The seats the next hand would deal in, from left of its button: its shuffle and deal order, as
+ * `START_HAND` would set them now. Empty if it couldn't start (fewer than two eligible).
+ */
+export function nextDealOrder(state: TableState): number[] {
+  const eligible = eligibleSeats(state);
+  if (eligible.length < 2) return [];
+  const n = state.config.maxSeats;
+  const button = nextSeat(state.button ?? n - 1, eligible, n);
+  return Array.from({ length: n }, (_, i) => (button + 1 + i) % n).filter((s) => eligible.includes(s));
+}
+
 export function canStartHand(state: TableState): boolean {
   return !handInProgress(state) && eligibleSeats(state).length >= 2;
 }

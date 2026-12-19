@@ -58,8 +58,8 @@ export class Mental {
     return k;
   }
 
-  async handle(): Promise<number> {
-    return this.h.client.crypto!.sealed(this.mh.hand);
+  async handle(mh: MentalHand = this.mh): Promise<number> {
+    return this.h.client.crypto!.sealed(mh.hand, mh.deckId);
   }
 
   // ---- honest moves ----
@@ -131,6 +131,28 @@ export class Mental {
       default:
         throw new Error(`unexpected wait ${(w as { kind: string }).kind}`);
     }
+  }
+
+  /** Rules 6, between hands: one seat's hand key for the next hand's deck. */
+  async nextKey(seat: number): Promise<IngestResult> {
+    const nx = this.ps.next!;
+    const k = this.key(this.name(seat), nx.mh.hand);
+    return this.h.send(this.name(seat), 'HAND_KEY', { publicKey: b64url(k.public), proof: b64url(k.proof) }, { hand: nx.mh.hand, base: nx.anchorHash });
+  }
+
+  /** Rules 6, between hands: the next pass for the next hand's deck, from whoever's turn it is. */
+  async nextPass(): Promise<IngestResult> {
+    const nx = this.ps.next!;
+    const seat = nx.mh.order[nx.mh.passes]!;
+    const p = shuffleApi.shuffle(await this.handle(nx.mh));
+    return this.h.send(this.name(seat), 'SHUFFLE', { deck: b64url(p.deck), proof: b64url(p.proof) }, { hand: nx.mh.hand, base: nx.passBase });
+  }
+
+  /** Rules 6, between hands: build the next hand's deck honestly (every key, then `passes` passes; all by default). */
+  async buildNext(passes = Infinity): Promise<void> {
+    const nx = this.ps.next!;
+    for (const seat of nx.mh.order) if (!nx.mh.keys.some((k) => k.seat === seat)) await this.nextKey(seat);
+    for (let i = 0; i < passes && this.ps.next!.mh.passes < nx.mh.order.length; i++) await this.nextPass();
   }
 
   /** Play honestly until the current (or next) hand is over. */
