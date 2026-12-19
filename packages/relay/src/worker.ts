@@ -1,6 +1,17 @@
 import { DurableObject } from 'cloudflare:workers';
 import { type RelayRecord, type Signer, b64url, fromB64url, recordHash, signerFromKeyPair } from '@fairpoker/core';
-import { RATE_LIMIT, type RecordStore, RelayCore, type RelayFrame, TABLE_ID, archiveName, parseFrame } from './core';
+import {
+  type Limiter,
+  RATE_LIMIT,
+  type RecordStore,
+  RelayCore,
+  type RelayFrame,
+  TABLE_ID,
+  archiveName,
+  mayCreateTable,
+  parseFrame,
+  withinArchiveLimit,
+} from './core';
 
 /**
  * Fair Poker relay: a Cloudflare Worker with one Durable Object per table.
@@ -27,6 +38,10 @@ import { RATE_LIMIT, type RecordStore, RelayCore, type RelayFrame, TABLE_ID, arc
  * Practice games aren't archived: while the host has practice mode on (their PRACTICE message), no
  * part is written and whatever was already saved for the table is removed. Turned off again, the
  * whole session is archived as usual.
+ *
+ * Limits, so a stranger can't run up the archive: a table archives at most 64 MiB (a real night of
+ * about 100 hands is 7 MB); past that the archive keeps the session's beginning and stops. And each
+ * visitor (by IP) may create only a few tables a minute.
  */
 
 export interface Env {
@@ -36,13 +51,17 @@ export interface Env {
   /** ElevenLabs API key (a secret: `wrangler secret put ELEVENLABS_API_KEY`); unset turns tokens off. */
   ELEVENLABS_API_KEY?: string;
   /** Tokens per visitor per minute (Workers rate limiting). */
-  STT_LIMIT?: { limit(o: { key: string }): Promise<{ success: boolean }> };
+  STT_LIMIT?: Limiter;
+  /** New tables per visitor per minute (Workers rate limiting). */
+  TABLE_LIMIT?: Limiter;
   /** Where finished and ongoing sessions are kept (R2); unset turns archiving off. */
   ARCHIVE?: R2Bucket;
   /** Backlog page size in bytes (default 1 MiB; tests set it small: wrangler dev --var). */
   BACKLOG_PAGE_BYTES?: string;
   /** Quiet time in ms before the whole archive file is built (default 10 minutes; tests: short). */
   ARCHIVE_QUIET_MS?: string;
+  /** Most bytes of records one table archives (default 64 MiB; tests set it small). */
+  ARCHIVE_MAX_BYTES?: string;
 }
 
 /** GET /stt-token: a single-use token for ElevenLabs' live transcription. */
@@ -80,6 +99,8 @@ const ASSEMBLE_MS = 10 * 60 * 1000;
 const PART_BYTES = 6 * 1024 * 1024;
 /** Catching up comes in pages of about this much (clients that ask for pages). */
 const BACKLOG_PAGE_BYTES = 1024 * 1024;
+/** Most bytes of records one table archives (about nine long nights). */
+const ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
 
 function originAllowed(req: Request, env: Env): boolean {
   if (!env.ALLOWED_ORIGINS) return true;
@@ -98,7 +119,9 @@ export default {
       if (req.headers.get('Upgrade') !== 'websocket') return new Response('expected a WebSocket', { status: 426 });
       if (!originAllowed(req, env)) return new Response('origin not allowed', { status: 403 });
       const stub = env.TABLES.get(env.TABLES.idFromName(id));
-      return stub.fetch(new Request(`https://relay/${id}`, req));
+      const fwd = new Request(`https://relay/${id}`, req);
+      fwd.headers.set('X-Visitor', req.headers.get('CF-Connecting-IP') ?? '');
+      return stub.fetch(fwd);
     }
     if (url.pathname === '/stt-token' && req.method === 'GET') return sttToken(req, env);
     if (url.pathname === '/') return new Response('Fair Poker relay\n', { headers: { 'Content-Type': 'text/plain' } });
@@ -108,6 +131,8 @@ export default {
 
 interface Attachment {
   pub: string | null;
+  /** The visitor's IP (for the new-table limit); null when unknown. */
+  ip?: string | null;
 }
 
 const pad = (seq: number) => String(seq).padStart(9, '0');
@@ -177,10 +202,11 @@ export class TableRoom extends DurableObject<Env> {
   override async fetch(req: Request): Promise<Response> {
     const tableId = new URL(req.url).pathname.slice(1);
     await this.load(tableId);
+    const ip = req.headers.get('X-Visitor') || null;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ pub: null } satisfies Attachment);
+    server.serializeAttachment({ pub: null, ip } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -195,7 +221,7 @@ export class TableRoom extends DurableObject<Env> {
       // ahead of the backlog would look like a gap). Presence only: every message a player sends
       // is signed, so claiming a key here grants nothing.
       return this.inOrder(async () => {
-        ws.serializeAttachment({ pub: frame.pub } satisfies Attachment);
+        ws.serializeAttachment({ pub: frame.pub, ip: att.ip ?? null } satisfies Attachment);
         send(ws, { t: 'welcome', relayPub: core.relayPub, now: core.now() });
         const pageBytes = frame.pages ? Number(this.env.BACKLOG_PAGE_BYTES) || BACKLOG_PAGE_BYTES : Infinity;
         for await (const page of core.pages(frame.since, pageBytes)) {
@@ -218,6 +244,9 @@ export class TableRoom extends DurableObject<Env> {
     const r = this.rate.get(ws);
     if (r && r.second === second && r.count >= RATE_LIMIT) return send(ws, { t: 'reject', reason: 'slow down' });
     this.rate.set(ws, r && r.second === second ? { second, count: r.count + 1 } : { second, count: 1 });
+    if (frame.env?.type === 'CREATE' && core.count === 0 && !(await mayCreateTable(this.env.TABLE_LIMIT, att.ip ?? null))) {
+      return send(ws, { t: 'reject', reason: 'too many new tables: try again in a minute' });
+    }
 
     return this.inOrder(async () => {
       const result = await core.accept(frame.env);
@@ -227,7 +256,8 @@ export class TableRoom extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket): Promise<void> {
-    ws.serializeAttachment({ pub: null } satisfies Attachment);
+    const att = ws.deserializeAttachment() as Attachment | null;
+    ws.serializeAttachment({ pub: null, ip: att?.ip ?? null } satisfies Attachment);
     this.presence();
   }
 
@@ -303,23 +333,36 @@ export class TableRoom extends DurableObject<Env> {
     } while (cursor);
     const whole = await bucket.head(`${base}.json`);
     if (whole?.customMetadata?.table === core.tableId) await bucket.delete(`${base}.json`);
-    await this.ctx.storage.delete(['archived', 'assembled']);
+    await this.ctx.storage.delete(['archived', 'assembled', 'archivedBytes', 'archiveEnd']);
   }
 
-  /** The records not archived yet, as one part file (<base>/<first seq>.json). */
+  /** How many records the archive keeps: all of them, or fewer once the table reached its limit. */
+  private async archiveEnd(core: RelayCore): Promise<number> {
+    return Math.min(core.count, (await this.ctx.storage.get<number>('archiveEnd')) ?? Infinity);
+  }
+
+  /** The records not archived yet, as one part file (<base>/<first seq>.json), within the limit. */
   private async archiveParts(core: RelayCore): Promise<void> {
     const bucket = this.env.ARCHIVE;
-    const count = core.count;
+    const count = await this.archiveEnd(core);
     if (!bucket || count === 0) return;
     const from = (await this.ctx.storage.get<number>('archived')) ?? 0;
     if (from >= count) return;
-    const base = await this.archiveBase(core, bucket);
-    const records = await core.store.read(from, count);
-    await bucket.put(`${base}/${pad(from)}.json`, JSON.stringify({ format: 'fairpoker-session-part', table: core.tableId, from, records }), {
-      httpMetadata: { contentType: 'application/json' },
-      customMetadata: { table: core.tableId, from: String(from), to: String(count) },
-    });
-    await this.ctx.storage.put('archived', count);
+    const max = Number(this.env.ARCHIVE_MAX_BYTES) || ARCHIVE_MAX_BYTES;
+    const fit = withinArchiveLimit(await core.store.read(from, count), (await this.ctx.storage.get<number>('archivedBytes')) ?? 0, max);
+    const to = from + fit.records.length;
+    if (fit.full) {
+      console.warn('archive limit reached', core.tableId, to);
+      await this.ctx.storage.put('archiveEnd', to);
+    }
+    if (to > from) {
+      const base = await this.archiveBase(core, bucket);
+      await bucket.put(`${base}/${pad(from)}.json`, JSON.stringify({ format: 'fairpoker-session-part', table: core.tableId, from, records: fit.records }), {
+        httpMetadata: { contentType: 'application/json' },
+        customMetadata: { table: core.tableId, from: String(from), to: String(to) },
+      });
+    }
+    await this.ctx.storage.put({ archived: to, archivedBytes: fit.bytes });
   }
 
   /**
@@ -328,14 +371,20 @@ export class TableRoom extends DurableObject<Env> {
    */
   private async assemble(core: RelayCore): Promise<void> {
     const bucket = this.env.ARCHIVE;
-    const count = core.count;
+    const count = await this.archiveEnd(core);
     if (!bucket || count === 0) return;
     if (((await this.ctx.storage.get<number>('assembled')) ?? 0) >= count) return;
+    const limited = count < core.count;
     const base = await this.archiveBase(core, bucket);
     const [last] = await core.store.read(count - 1, count);
     const upload = await bucket.createMultipartUpload(`${base}.json`, {
       httpMetadata: { contentType: 'application/json' },
-      customMetadata: { table: core.tableId, records: String(count), last: new Date(last!.ts).toISOString() },
+      customMetadata: {
+        table: core.tableId,
+        records: String(count),
+        last: new Date(last!.ts).toISOString(),
+        ...(limited ? { limited: `the first ${count} of ${core.count} records` } : {}),
+      },
     });
     try {
       const parts: R2UploadedPart[] = [];
