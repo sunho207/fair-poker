@@ -1,0 +1,151 @@
+# Release: pushing a version tag (v1.2.3) builds that commit and, once the owner approves the
+# "production" environment, deploys the relay and the site and publishes a GitHub release.
+#
+#   1. Bump the version in a PR (package.json and the workspaces) and merge it.
+#   2. Tag main, with notes (the release also lists the PRs merged since the last one):  git tag -a v1.2.3 -m "Fair Poker 1.2.3" -m "- what changed"  &&  git push origin v1.2.3
+#   3. Approve the deployment in the Actions tab.
+#
+# The relay goes first: the site that's live keeps working against a newer relay, so nobody is cut
+# off in between. Secrets: CLOUDFLARE_API_TOKEN (Workers, Durable Objects and R2 edit) and
+# CLOUDFLARE_ACCOUNT_ID.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELAY: wss://fairpoker-relay.fairpoker-relay.workers.dev
+  SITE: https://sunho207.github.io/fair-poker/
+
+jobs:
+  build:
+    name: Build the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      hash: ${{ steps.build.outputs.hash }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - id: check
+        name: The tag names main's version, and CI passed on it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag=${GITHUB_REF_NAME}
+          [ "$tag" = "v$version" ] || { echo "::error::tag $tag doesn't match package.json version $version"; exit 1; }
+          for p in packages/client packages/core packages/relay packages/verify-cli; do
+            v=$(node -p "require('./$p/package.json').version")
+            [ "$v" = "$version" ] || { echo "::error::$p is at $v, not $version"; exit 1; }
+          done
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main"; exit 1; }
+          # CI on main may still be running for this commit: wait for it (up to 40 minutes).
+          for i in $(seq 1 80); do
+            runs=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion)
+            if jq -e 'any(.conclusion == "success")' <<<"$runs" >/dev/null; then ok=1; break; fi
+            jq -e 'any(.status != "completed")' <<<"$runs" >/dev/null || { echo "::error::CI didn't pass on $GITHUB_SHA"; exit 1; }
+            sleep 30
+          done
+          [ "${ok:-}" = 1 ] || { echo "::error::CI on $GITHUB_SHA didn't finish in time"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - id: build
+        run: |
+          node scripts/release.mjs --relay "$RELAY" --release-url "https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_REF_NAME}" | tee build.log
+          echo "hash=$(sha256sum packages/client/dist/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          touch packages/client/dist/.nojekyll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: packages/client/dist/
+          include-hidden-files: true
+          retention-days: 90
+
+  deploy:
+    name: Deploy ${{ github.ref_name }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Waits here for the owner's approval.
+    environment:
+      name: production
+      url: ${{ env.SITE }}
+    permissions:
+      contents: write
+      pages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+
+      - name: Deploy the relay
+        working-directory: packages/relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+
+      - name: Publish the site (gh-pages holds only the built bundle)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Fair Poker ${{ needs.build.outputs.version }}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent || true
+
+      # GitHub Pages takes a minute to build and its cache up to 10 more: try until the site serves it.
+      - name: The site serves exactly this release
+        run: |
+          for i in $(seq 1 30); do
+            if npm run -s verify -w @fairpoker/verify-cli -- check-deploy "$SITE" --manifest "$PWD/site/manifest.json"; then exit 0; fi
+            sleep 30
+          done
+          echo "::error::the site still doesn't serve release ${{ needs.build.outputs.hash }}"
+          exit 1
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch -q --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          {
+            git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME"
+            echo
+            echo "Release hash (SHA-256 of manifest.json): \`${{ needs.build.outputs.hash }}\`"
+            echo
+            echo "Check the live site: \`npx tsx packages/verify-cli/src/cli.ts check-deploy $SITE --manifest manifest.json\` with this release's manifest.json."
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" site/manifest.json \
+            --title "Fair Poker ${{ needs.build.outputs.version }}" --notes-file notes.md --generate-notes --verify-tag

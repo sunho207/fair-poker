@@ -122,8 +122,9 @@ async function closeAll(contexts: BrowserContext[]) {
 }
 
 test(`six browsers play ${SESSION_HANDS} hands and agree on every chip; a mid-hand reload recovers`, async ({ browser }) => {
-  // At full animation a hand takes about 20 s (each card dealt round the table, burns, the runout).
-  test.setTimeout((3 + SESSION_HANDS * 0.6) * 60_000);
+  // At full animation a hand takes about 20 s (each card dealt round the table, burns, the runout);
+  // GitHub's runners take up to 9 minutes for the 10 hands and the check, so it has 15.
+  test.setTimeout((3 + SESSION_HANDS * 1.2) * 60_000);
   const names = ['Ava', 'Ben', 'Chloe', 'Dev', 'Emi', 'Felix'];
   const players = await Promise.all(names.map((n) => player(browser, n)));
   const [host, ...guests] = players;

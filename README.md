@@ -210,6 +210,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
 - **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.1.0*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
 - **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
 - **Hosting:** the site is served by GitHub Pages and the relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
+- **Releasing** (`.github/workflows/release.yml`): bump the version in a PR, then push an annotated tag on main (`git tag -a v1.2.3 -m "Fair Poker 1.2.3" -m "- what changed"`). The workflow checks that the tag matches every `package.json` and that CI passed on that commit, builds the release, and waits for the owner's approval (the `production` environment, which only `v*` tags may deploy to). Then it deploys the relay, publishes the site to `gh-pages`, runs `check-deploy` until GitHub Pages serves exactly that release, and creates a GitHub release with the notes, the release hash and `manifest.json`.
 
 ## Voice commands
 
