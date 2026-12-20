@@ -21,10 +21,12 @@ export interface Settings {
   micId: string;
   /** Seconds a spoken command waits before it goes through (0–3), so a mis-hearing can be cancelled. */
   voiceDelay: 0 | 1 | 2 | 3 | 'confirm';
+  /** Where your controls go on a wide screen: under the table, or in a column on its right. */
+  controlsSide: 'bottom' | 'right';
 }
 
 const KEY = 'fairpoker.settings';
-const DEFAULTS: Settings = { sound: true, amounts: 'money', showOdds: true, speed: 'normal', sizing: 'value', voice: false, micId: 'default', voiceDelay: 1 };
+const DEFAULTS: Settings = { sound: true, amounts: 'money', showOdds: true, speed: 'normal', sizing: 'value', voice: false, micId: 'default', voiceDelay: 1, controlsSide: 'bottom' };
 
 function load(): Settings {
   try {
@@ -40,6 +42,7 @@ function load(): Settings {
       voice: saved.voice ?? DEFAULTS.voice,
       micId: saved.micId ?? DEFAULTS.micId,
       voiceDelay: saved.voiceDelay ?? DEFAULTS.voiceDelay,
+      controlsSide: saved.controlsSide === 'right' ? 'right' : DEFAULTS.controlsSide,
     };
   } catch {
     return DEFAULTS;

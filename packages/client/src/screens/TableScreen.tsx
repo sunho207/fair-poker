@@ -299,6 +299,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
   const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
   const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
+  // Controls in a column on the right, by choice, on a wide screen (a phone on its side always has them there).
+  const sideControls = settings.controlsSide === 'right' && !portrait && !compactUi;
   const feltRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLDivElement>(null);
   /**
@@ -866,7 +868,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   return (
     <FmtContext.Provider value={fmt}>
       <div
-        className={`table-screen ${compactUi ? 'table-compact' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
+        className={`table-screen ${compactUi ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
         onPointerDown={unlockAudio}
       >
         {/* No top bar: the table menu floats over the table's top-right corner. */}
@@ -1671,6 +1673,8 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
 
 function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
+  // The controls can move to the right only on a wide screen (a phone on its side already has them there).
+  const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
   const [editBlinds, setEditBlinds] = useState(false);
   const mics = useMicrophones();
   const [open, setOpen] = useState(false);
@@ -1752,6 +1756,10 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
             updateSettings({ amounts: settings.amounts === 'chips' ? 'money' : 'chips' }),
           )}
           {toggle('Pot odds', settings.showOdds, () => updateSettings({ showOdds: !settings.showOdds }))}
+          {wide &&
+            toggle('Controls on the right', settings.controlsSide === 'right', () =>
+              updateSettings({ controlsSide: settings.controlsSide === 'right' ? 'bottom' : 'right' }),
+            )}
           {toggle('Sound', settings.sound, () => {
             unlockAudio();
             updateSettings({ sound: !settings.sound });
