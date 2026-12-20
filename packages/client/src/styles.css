@@ -3320,6 +3320,74 @@ input[type='range'] {
   max-width: calc(100% - 16px);
 }
 
+/* Controls on the right (a setting, wide screens): a column beside the table, full height, as on a
+   phone on its side. The hand history opens beside the column, so your buttons stay usable. */
+.controls-side {
+  --side: clamp(320px, 27vw, 400px);
+  grid-template-columns: minmax(0, 1fr) var(--side);
+  grid-template-rows: minmax(0, 1fr);
+}
+.controls-side > .table-area,
+.controls-side > .move-banner,
+.controls-side > .halt-banner {
+  grid-column: 1;
+  grid-row: 1;
+}
+.controls-side > .controls {
+  grid-column: 2;
+  grid-row: 1;
+  height: auto;
+  border-top: none;
+  border-left: 1px solid var(--line);
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 10px;
+  background: linear-gradient(90deg, rgba(10, 16, 14, 0.4), rgba(10, 16, 14, 0.95));
+}
+.controls-side .table-fab {
+  right: calc(var(--side) + 8px);
+}
+.controls-side .hand-log {
+  right: var(--side);
+}
+.controls-side .action-buttons,
+.controls-side .dock-row {
+  grid-auto-flow: row;
+  gap: 8px;
+}
+.controls-side .presets {
+  flex-wrap: wrap;
+}
+.controls-side .preset {
+  flex: 1 0 28%;
+}
+.controls-side .controls > .odds-banner {
+  position: static;
+  transform: none;
+  align-self: center;
+  white-space: normal;
+  text-align: center;
+}
+/* Notes that usually sit above the controls go at the top of the column. */
+.controls-side .controls > .toast,
+.controls-side .controls:has(> .odds-banner) > .toast {
+  top: 12px;
+  max-width: calc(100% - 24px);
+  white-space: normal;
+}
+.controls-side .controls .voice-note,
+.controls-side .controls .voice-caption,
+.controls-side .controls:has(> .odds-banner) .voice-note,
+.controls-side .controls:has(> .odds-banner) .voice-caption {
+  top: 12px;
+  bottom: auto;
+  max-width: calc(100% - 24px);
+  white-space: normal;
+  z-index: 3;
+}
+
 /* Pot odds: one line just above the controls, centred over the buttons. Over the rail, never the
    cards. A toast at the same time goes above it. */
 .controls > .odds-banner {
