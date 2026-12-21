@@ -60,6 +60,7 @@ export function App() {
           nextHandMs,
           ...(settings.resume ? { resume: settings.resume } : {}),
           ...(settings.readyCheck ? { readyCheck: true } : {}),
+          ...(settings.practice ? { practice: true } : {}),
         };
         location.hash = `#/t/${newTableId()}`;
       }}

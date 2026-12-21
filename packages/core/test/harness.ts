@@ -133,7 +133,7 @@ export class Harness {
  * A mental poker table (the only kind) with `players` seated and the game started. The client checks
  * every proof with the real shuffle module (ziffle in Node).
  */
-export async function setup(players: number, table = 'tbl', extra: { readyCheck?: boolean } = {}): Promise<Harness> {
+export async function setup(players: number, table = 'tbl', extra: { readyCheck?: boolean; practice?: boolean; rules?: number } = {}): Promise<Harness> {
   const h = await Harness.create(table, shuffleApi);
   await h.send('p0', 'CREATE', { name: 'Test', config: CONFIG, relayPub: h.relay.key.pub, cards: 'mental', rules: RULES_VERSION, ...extra });
   for (let i = 0; i < players; i++) await h.send(`p${i}`, 'JOIN', { name: `Player ${i}`, seat: i });

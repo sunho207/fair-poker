@@ -19,6 +19,7 @@ import {
   eligibleSeats,
   evaluate,
   handInProgress,
+  handLabel as handNumberLabel,
   legalActions,
   potTotal,
 } from '@fairpoker/core';
@@ -278,13 +279,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
   const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
   const [inviteOpen, setInviteOpen] = useState(false);
-  // Practice tables: a short tour, the first time (until skipped or done on this device).
+  // Practice tables: a short tour, the first time (until skipped or done on this device), once
+  // seated (so it doesn't cover the seats of someone just arriving).
   const [tourOpen, setTourOpen] = useState(false);
   const practice = !!online?.practice;
+  const seated = !!online?.seated;
   useEffect(() => {
-    if (practice && online?.status === 'live' && !tourDone()) setTourOpen(true);
+    if (practice && seated && online?.status === 'live' && !tourDone()) setTourOpen(true);
     if (!practice) setTourOpen(false);
-  }, [practice, online?.status]);
+  }, [practice, seated, online?.status]);
   /** Not seated: picking your own seat, to move it to this device. */
   const [claiming, setClaiming] = useState(false);
   /** The game-over results were closed to look at the table (reopened from the dock). */
@@ -455,7 +458,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     if (isNewHand && prefersReducedMotion()) play('shuffle');
     let dealCount = 0;
     for (const e of newEntries) {
-      lines.push(logSentence(state, e, fmt));
+      lines.push(logSentence(state, e, fmt, online?.realFrom ?? 0));
       if (e.t === 'act') play(e.kind === 'fold' ? 'fold' : e.kind === 'check' ? 'check' : 'chip');
       // The burn goes first, then the street's cards.
       if (e.t === 'street') {
@@ -773,13 +776,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         <Dock
           caption={
             o.canStart
-              ? 'Everyone in? Start dealing.'
+              ? o.practice
+                ? 'Everyone in? Start dealing practice hands.'
+                : 'Everyone in? Start dealing.'
               : 'Only one player is ready, so waiting for other players · Share the invite link'
           }
         >
           <Invite link={o.link} big />
           <button className="btn btn-raise" type="button" disabled={!o.canStart} onClick={() => controller.start?.()}>
-            Start game
+            {o.practice ? 'Start practice' : 'Start game'}
           </button>
         </Dock>
       ) : (
@@ -863,7 +868,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     `Blinds ${fmt(state.config.smallBlind)}/${fmt(state.config.bigBlind)}` +
     (state.config.ante > 0 ? ` · Ante ${fmt(state.config.ante)}` : '') +
     (state.nextBlinds ? ` → ${fmt(state.nextBlinds.smallBlind)}/${fmt(state.nextBlinds.bigBlind)} next hand` : '') +
-    (hand ? ` · Hand #${hand.number}` : '');
+    (hand ? ` · Hand ${handNumberLabel(hand.number, online?.realFrom ?? 0)}` : '');
 
   return (
     <FmtContext.Provider value={fmt}>
@@ -918,9 +923,18 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                 : undefined
             }
             practice={
-              online && (online.isHost || practice)
-                ? { on: practice, toggle: online.isHost && controller.setPractice ? () => controller.setPractice!(!practice) : undefined }
-                : undefined
+              !online || !(online.isHost || practice)
+                ? undefined
+                : online.oneWayPractice
+                  ? practice
+                    ? {
+                        on: true,
+                        pending: online.goLive,
+                        startReal: online.isHost && controller.startRealGame ? () => controller.startRealGame!() : undefined,
+                        buyIn: fmt(state.config.startingStack),
+                      }
+                    : undefined
+                  : { on: practice, toggle: online.isHost && controller.setPractice ? () => controller.setPractice!(!practice) : undefined }
             }
             onTour={
               practice
@@ -1476,7 +1490,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         </footer>
 
         {historyOpen && (
-          <HandLog current={state} history={history} receipts={online?.receipts} notices={snap.notices} onClose={() => setHistoryOpen(false)} />
+          <HandLog current={state} history={online?.realFrom ? history.filter((h) => h.result.hand >= online.realFrom) : history} receipts={online?.receipts} notices={snap.notices} realFrom={online?.realFrom ?? 0} onClose={() => setHistoryOpen(false)} />
         )}
 
         {report && !(online?.ended && !resultsClosed) && !(online?.halt && haltResults) && (
@@ -1580,8 +1594,11 @@ interface SettingsProps {
   dealNow?: { sitsOut: string[]; possible: boolean; deal: () => void };
   /** Host: the blinds now, any change waiting for the next hand, and setting them. */
   blinds?: { sb: number; bb: number; next: { sb: number; bb: number } | null; set: (sb: number, bb: number) => void };
-  /** Practice mode: whether it's on, and (host) the switch. */
-  practice?: { on: boolean; toggle?: () => void };
+  /**
+   * Practice mode: whether it's on, and for the host either the switch (older tables) or, from
+   * practice, starting the real game (once; `pending` while the hand in progress finishes).
+   */
+  practice?: { on: boolean; toggle?: () => void; startReal?: () => void; pending?: boolean; buyIn?: string };
   /** Practice tables: show the tour again. */
   onTour?: () => void;
   online: boolean;
@@ -1680,11 +1697,13 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
   const [open, setOpen] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [confirmReal, setConfirmReal] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setConfirmLeave(false);
       setConfirmEnd(false);
+      setConfirmReal(false);
       setEditBlinds(false);
       return;
     }
@@ -1841,6 +1860,41 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
                     ? `${money(blinds.sb)}/${money(blinds.bb)} now · ${money(blinds.next.sb)}/${money(blinds.next.bb)} from the next hand`
                     : `${money(blinds.sb)}/${money(blinds.bb)} now`}
                 </small>
+              </button>
+            ))}
+          {practice?.startReal &&
+            (practice.pending ? (
+              <button className="settings-item settings-item-stack" role="menuitem" type="button" disabled>
+                <span>Start game</span>
+                <small>The real game starts after this hand</small>
+              </button>
+            ) : confirmReal ? (
+              <div className="settings-confirm">
+                <span>
+                  Start the real game? Everyone stays seated and goes back to the buy-in ({practice.buyIn}). Results and the hand history count
+                  from the next hand, and the game is saved. You can't go back to practice.
+                </span>
+                <div>
+                  <button className="chip-btn" type="button" onClick={() => setConfirmReal(false)}>
+                    Not yet
+                  </button>
+                  <button
+                    className="chip-btn"
+                    type="button"
+                    onClick={() => {
+                      setConfirmReal(false);
+                      setOpen(false);
+                      practice.startReal!();
+                    }}
+                  >
+                    Start game
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button className="settings-item settings-item-stack" role="menuitem" type="button" onClick={() => setConfirmReal(true)}>
+                <span>Start game</span>
+                <small>End practice: results start counting</small>
               </button>
             ))}
           {practice?.toggle && (

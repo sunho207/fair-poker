@@ -64,6 +64,8 @@ export interface TableController {
   setBlinds?(smallBlind: number, bigBlind: number): void;
   /** Host: a practice game (not archived) or not. */
   setPractice?(on: boolean): void;
+  /** Host, at a practice table: start the real game. */
+  startRealGame?(): void;
   /** Host: end the game (a hand in progress is played out first). */
   endGame?(): void;
   /** On a new device: ask the host to move this seat here. */

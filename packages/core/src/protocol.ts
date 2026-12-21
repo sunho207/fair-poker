@@ -34,10 +34,16 @@ export const PROTOCOL_VERSION = 2;
  * won't play at it: two browsers applying different rules to the same moves could disagree on the
  * money. Tables made before this existed are rules 0.
  */
-export const RULES_VERSION = 6;
+export const RULES_VERSION = 7;
 
 /** Rules 6: the next hand's deck is built between hands, while the last result is shown. */
 const EARLY_DECK_RULES = 6;
+/**
+ * Rules 7: a table may start as a practice game (CREATE says so), and the host's PRACTICE off starts
+ * the real game, once: everyone seated goes back to the starting stack, the ledger starts again from
+ * them, and the results count from the next hand. Practice can't be turned back on.
+ */
+const REAL_GAME_RULES = 7;
 
 /** Time between one hand ending and the next shuffle (relay time). */
 export const DEFAULT_NEXT_HAND_MS = 5000;
@@ -62,6 +68,8 @@ export interface Bodies {
     cards: 'mental';
     /** The rules this table is played under (RULES_VERSION of the browser that made it). */
     rules?: number;
+    /** Rules 7: a practice game until the host starts the real one (PRACTICE off). */
+    practice?: boolean;
   };
   /** Take a seat. */
   JOIN: { name: string; seat: number };
@@ -111,8 +119,9 @@ export interface Bodies {
    */
   DEAL: Record<string, never>;
   /**
-   * Host only: a practice game (or not). The relay doesn't keep a practice game in its archive. Changes
-   * nothing about the play.
+   * Host only: a practice game (or not). The relay doesn't keep a practice game in its archive.
+   * Before rules 7 a switch that changes nothing about the play. Rules 7: only `on: false`, once,
+   * at a practice table: the real game starts (after the hand in progress, if any; see goLive).
    */
   PRACTICE: { on: boolean };
   /** Host only: end the game. A hand in progress is played out; no more are dealt. */
@@ -308,6 +317,10 @@ export interface ProtocolState {
   next: NextDeck | null;
   /** The host made this a practice game: the relay doesn't archive it. */
   practice: boolean;
+  /** Rules 7: the host started the real game during a hand; it starts when that hand ends. */
+  goLive: boolean;
+  /** Rules 7: the first hand of the real game (0: no practice before it). Results count from it. */
+  realFrom: number;
   table: TableState;
   /** Sender key per seat. */
   pubs: (string | null)[];
@@ -376,6 +389,8 @@ export function initialProtocolState(tableId: string): ProtocolState {
     lastMh: null,
     next: null,
     practice: false,
+    goLive: false,
+    realFrom: 0,
     table: createTable(EMPTY_CONFIG),
     pubs: [],
     wait: null,
@@ -491,6 +506,15 @@ export function applyRecord(prev: ProtocolState, rec: RelayRecord, hash: string,
 
   const hand = ps.table.hand;
   if (wasLive && hand && hand.number === handBefore!.number && hand.phase === 'COMPLETE') recordHand(ps, hash);
+  // The real game was started during that hand: it starts now (after its record, which keeps its stacks).
+  if (ps.goLive && !handInProgress(ps.table) && !ps.halted) {
+    goLive(ps, (event) => {
+      const r = apply(ps.table, event);
+      if (!r.ok) throw new Error(`protocol step ${event.type} failed: ${r.error}`);
+      ps.table = r.state;
+      steps.push({ event, state: r.state });
+    });
+  }
   nextDeck(ps, rec, hash);
   updateLedger(prev, ps, steps);
   return { state: ps, outcome, reason, steps };
@@ -608,6 +632,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
     const gap = Number(b.nextHandMs);
     ps.nextHandMs = Number.isFinite(gap) && gap >= 500 && gap <= 60_000 ? gap : ps.rules >= EARLY_DECK_RULES ? EARLY_DECK_NEXT_HAND_MS : DEFAULT_NEXT_HAND_MS;
     ps.readyCheck = b.readyCheck === true;
+    ps.practice = ps.rules >= REAL_GAME_RULES && b.practice === true;
     if (b.cards !== 'mental') ignore('only mental poker tables exist');
     ps.table = createTable(b.config);
     ps.pubs = Array.from({ length: b.config.maxSeats }, () => null);
@@ -676,6 +701,13 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       if (env.pub !== ps.host) ignore('only the host can change practice mode');
       const on = (body as unknown as Bodies['PRACTICE']).on;
       if (typeof on !== 'boolean') ignore('malformed');
+      if (ps.rules >= REAL_GAME_RULES) {
+        if (on) ignore('practice starts with the table');
+        if (!ps.practice || ps.goLive) ignore('the real game has started');
+        if (handInProgress(ps.table)) ps.goLive = true;
+        else goLive(ps, run);
+        return;
+      }
       if (on === ps.practice) ignore(on ? 'already practice' : 'already not practice');
       ps.practice = on;
       return;
@@ -854,6 +886,34 @@ function updateLedger(prev: ProtocolState, ps: ProtocolState, steps: Step[]): vo
     const entry = pub ? ps.ledger[pub] : undefined;
     if (p && entry) entry.stack = p.stack;
   });
+}
+
+/**
+ * Rules 7, between hands: practice is over. Everyone seated goes back to the starting stack, the
+ * ledger starts again from them (players who left during practice drop out of it), and the results
+ * count from the next hand.
+ */
+/**
+ * A hand's number as players see it. Hands keep their protocol number for life (receipts, keys and
+ * decks are keyed by it), but once a practice table starts the real game (`realFrom`, the first real
+ * hand) the real hands are shown counting from 1, and the practice hands before them as "Practice #n".
+ */
+export function handLabel(hand: number, realFrom: number): string {
+  if (!realFrom) return `#${hand}`;
+  return hand >= realFrom ? `#${hand - realFrom + 1}` : `Practice #${hand}`;
+}
+
+function goLive(ps: ProtocolState, run: (e: EngineEvent) => void): void {
+  run({ type: 'RESET_STACKS' });
+  const ledger: Record<string, LedgerEntry> = {};
+  ps.pubs.forEach((pub, seat) => {
+    const p = ps.table.seats[seat];
+    if (pub && p) ledger[pub] = { name: p.name, bought: p.stack, cashed: 0, stack: p.stack };
+  });
+  ps.ledger = ledger;
+  ps.practice = false;
+  ps.goLive = false;
+  ps.realFrom = ps.table.handNumber + 1;
 }
 
 /** The hand just ended: compute its record, chained to the previous one. */

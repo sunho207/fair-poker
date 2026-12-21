@@ -11,7 +11,7 @@ const KEY = 'fairpoker.tourDone';
 const STEPS: { title: string; body: string }[] = [
   {
     title: 'A practice game',
-    body: "Play as much as you like: practice games aren't saved to the archive. Everything else works exactly as in a real game.",
+    body: "Play as much as you like: practice hands aren't saved or counted. Everything else works exactly as in a real game. When everyone's ready, the host starts the real game, and everyone goes back to the buy-in.",
   },
   {
     title: 'Your cards',
@@ -22,6 +22,14 @@ const STEPS: { title: string; body: string }[] = [
     body: 'When it’s your turn, a ring runs around your name. Fold, check or call, or raise with the buttons, or F, C and R on a keyboard. Before your turn you can pre-select a move.',
   },
   {
+    title: 'Bet sizes',
+    body: 'The shortcuts above the bet amount set your bet in one tap. The ▾ switch at the end changes them: Pot (½ pot, ¾ pot, pot), BB (in big blinds), Value (the same sizes, as amounts) or Chips (tap a chip to add it, tap its count to take them back). Your pick is remembered.',
+  },
+  {
+    title: 'Play by voice',
+    body: 'Tap the 🎤 beside the bet amount, or hold Space on your turn, and say “fold”, “check”, “call”, “all in” or “raise two dollars”. Your move waits a moment first: say “cancel” or press Esc if it heard you wrong. The wait is set under Voice commands in the ⚙ menu.',
+  },
+  {
     title: 'The showdown',
     body: 'At the end, each player has 3 seconds to show or muck. If you don’t tap, your hand is shown. A hand that isn’t shown can’t win.',
   },
@@ -30,8 +38,12 @@ const STEPS: { title: string; body: string }[] = [
     body: 'Nobody, not even the server, can see or arrange the cards: every player helps shuffle, and every shuffle is proven. “Verify session” in the menu checks the whole game.',
   },
   {
+    title: 'Settings',
+    body: 'The ⚙ at the top right has your settings: amounts in chips or money, pot odds, sound, controls on the right, voice commands and animation speed. They’re saved on this device.',
+  },
+  {
     title: 'Between hands',
-    body: 'Sitting out and the hand history are in the table menu (⚙). Rebuy appears when you’re short. Have fun!',
+    body: 'Sitting out and the hand history (H) are in the same menu. Rebuy appears when you’re short. Have fun!',
   },
 ];
 

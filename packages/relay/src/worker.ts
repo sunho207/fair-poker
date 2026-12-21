@@ -35,9 +35,10 @@ import {
  * is forgotten, the whole file is built from storage and the parts are removed. Nothing reads the
  * archive back: it is the owner's private copy, seen in the Cloudflare dashboard.
  *
- * Practice games aren't archived: while the host has practice mode on (their PRACTICE message), no
- * part is written and whatever was already saved for the table is removed. Turned off again, the
- * whole session is archived as usual.
+ * Practice games aren't archived: while the table is a practice game (made as one, or the host's
+ * PRACTICE on, before rules 7), no part is written and whatever was already saved for the table is
+ * removed. Once the host starts the real game (PRACTICE off), the whole session is archived as
+ * usual, practice hands included, so the file still verifies from its first record.
  *
  * Limits, so a stranger can't run up the archive: a table archives at most 64 MiB (a real night of
  * about 100 hands is 7 MB); past that the archive keeps the session's beginning and stops. And each
@@ -433,10 +434,18 @@ export class TableRoom extends DurableObject<Env> {
   /** The record is stored (RelayCore did that); send it to everyone (the sender included). */
   private async commit(rec: RelayRecord): Promise<void> {
     // The host's practice switch decides whether the archive keeps this table (see alarm).
-    if (rec.kind === 'env' && rec.env?.type === 'CREATE' && !(await this.ctx.storage.get<string>('host'))) await this.ctx.storage.put('host', rec.env.pub);
+    if (rec.kind === 'env' && rec.env?.type === 'CREATE' && !(await this.ctx.storage.get<string>('host'))) {
+      await this.ctx.storage.put('host', rec.env.pub);
+      // Rules 7: a table made as a practice game (until the host starts the real one).
+      const b = rec.env.body as { practice?: unknown; rules?: unknown } | null;
+      if (Number(b?.rules) >= 7) await this.ctx.storage.put('realGame', true);
+      if (b?.practice === true && Number(b?.rules) >= 7) await this.ctx.storage.put('practice', true);
+    }
     if (rec.kind === 'env' && rec.env?.type === 'PRACTICE') {
       const on = (rec.env.body as { on?: unknown } | null)?.on;
-      if (typeof on === 'boolean' && rec.env.pub === (await this.ctx.storage.get<string>('host'))) await this.ctx.storage.put('practice', on);
+      // Rules 7 tables only ever leave practice (the game ignores turning it back on).
+      const oneWay = await this.ctx.storage.get<boolean>('realGame');
+      if (typeof on === 'boolean' && !(on && oneWay) && rec.env.pub === (await this.ctx.storage.get<string>('host'))) await this.ctx.storage.put('practice', on);
     }
     // Archive within a minute; an alarm already due sooner (an earlier change) stays as it is.
     const soon = Date.now() + (this.env.ARCHIVE ? ARCHIVE_MS : IDLE_MS);
