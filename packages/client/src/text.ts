@@ -6,6 +6,7 @@ import {
   bestFive,
   categoryOf,
   evaluate,
+  handLabel,
   rankOf,
   suitOf,
 } from '@fairpoker/core';
@@ -20,11 +21,11 @@ export function cardWords(c: Card): string {
 }
 
 /** One log entry as a plain sentence, for screen-reader announcements. */
-export function logSentence(state: TableState, e: LogEntry, fmt: Fmt): string {
+export function logSentence(state: TableState, e: LogEntry, fmt: Fmt, realFrom = 0): string {
   const name = (seat: number) => state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`;
   switch (e.t) {
     case 'start':
-      return `Hand ${e.hand}. ${name(e.button)} has the button.`;
+      return `Hand ${handLabel(e.hand, realFrom).replace('#', '')}. ${name(e.button)} has the button.`;
     case 'post':
       return `${name(e.seat)} posts ${e.kind === 'sb' ? 'the small blind' : e.kind === 'bb' ? 'the big blind' : 'an ante'}, ${fmt(e.amount)}.`;
     case 'act':

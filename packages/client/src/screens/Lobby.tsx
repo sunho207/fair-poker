@@ -12,6 +12,8 @@ export interface LobbySettings {
   resume?: Resume;
   /** Online: after the first hand, deal only once everyone has pressed Ready. */
   readyCheck?: boolean;
+  /** Online: a practice game until the host starts the real one. */
+  practice?: boolean;
 }
 
 /** In cents: 5¢/10¢, 10¢/25¢, 25¢/50¢, 50¢/$1, $1/$2. */
@@ -39,6 +41,7 @@ function load(): Partial<{
   buyIn: number;
   timer: number;
   readyCheck: boolean;
+  practice: boolean;
 }> {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
@@ -58,6 +61,7 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
   const [customText, setCustomText] = useState(moneyInput(saved.buyIn ?? 2500));
   const [timer, setTimer] = useState(saved.timer ?? 30);
   const [readyCheck, setReadyCheck] = useState<boolean>(() => saved.readyCheck === true);
+  const [practice, setPractice] = useState<boolean>(() => saved.practice === true);
   const [resume, setResume] = useState<{ resume: Resume; signed: number; players: number } | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
 
@@ -85,13 +89,15 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
     e.preventDefault();
     if (!name || buyInError) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ heroName: name, tableName, seats, blinds, buyIn, timer, readyCheck }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ heroName: name, tableName, seats, blinds, buyIn, timer, readyCheck, practice }));
     } catch {
       // Storage unavailable: the lobby just won't remember these next time.
     }
     onStart({
       ...(resume ? { resume: resume.resume } : {}),
       ...(readyCheck ? { readyCheck: true } : {}),
+      // A continued session goes on with its stacks: no practice first.
+      ...(practice && !resume ? { practice: true } : {}),
       heroName: name,
       tableName: tableName.trim() || 'Poker night',
       config: {
@@ -230,6 +236,26 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
             <small className="lobby-note-small">After each hand, everyone presses Ready before the next deal: time to talk.</small>
           )}
         </div>
+
+        {!resume && (
+          <div className="field">
+            <span>Practice first</span>
+            <div className="segmented">
+              <button type="button" className={!practice ? 'on' : ''} onClick={() => setPractice(false)}>
+                No, play for real
+              </button>
+              <button type="button" className={practice ? 'on' : ''} onClick={() => setPractice(true)}>
+                Yes, start with practice
+              </button>
+            </div>
+            {practice && (
+              <small className="lobby-note-small">
+                Practice hands aren't saved or counted. When everyone's ready, start the real game from the table menu: the same
+                players stay, everyone goes back to the buy-in, and results count from there.
+              </small>
+            )}
+          </div>
+        )}
 
         <div className="field">
           <span>Continue a session</span>

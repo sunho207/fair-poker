@@ -1,4 +1,4 @@
-import { type VerifyReport, fromB64url } from '@fairpoker/core';
+import { type VerifyReport, fromB64url, handLabel } from '@fairpoker/core';
 
 /** Hex (0–9, A–F), in groups of four. */
 function hex(b64: string, bytes?: number): string {
@@ -82,7 +82,7 @@ export function Verification({ report }: { report: VerifyReport | 'running' }) {
           <ul className="verify-hands">
             {report.hands.map((h) => (
               <li key={h.hand}>
-                <b>#{h.hand}</b> · {h.shuffles} shuffle{h.shuffles === 1 ? '' : 's'} proven · {h.reveals} card
+                <b>{handLabel(h.hand, report.realFrom ?? 0)}</b> · {h.shuffles} shuffle{h.shuffles === 1 ? '' : 's'} proven · {h.reveals} card
                 {h.reveals === 1 ? '' : 's'} opened, proven · signed {h.signed}/{h.players}
                 {h.outcome !== 'NORMAL' && ` · ${h.outcome === 'VOID' ? 'void' : 'forfeit'}`}
               </li>
@@ -169,7 +169,7 @@ export function Verification({ report }: { report: VerifyReport | 'running' }) {
               <dl className="verify-keys">
                 {report.hands.map((h) => (
                   <div key={h.hand}>
-                    <dt>Hand #{h.hand}</dt>
+                    <dt>Hand {handLabel(h.hand, report.realFrom ?? 0)}</dt>
                     {h.handKeys.map((k) => (
                       <dd key={k.key}>
                         {k.name}: <code>{hex(k.key)}</code>

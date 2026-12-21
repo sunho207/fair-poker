@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { type Halt, type SessionFile, checkHaltProof, verifySession } from '@fairpoker/core';
+import { type Halt, type SessionFile, checkHaltProof, handLabel, verifySession } from '@fairpoker/core';
 import { type ShuffleVectors, checkVectors, readyNode, shuffleApi } from '@fairpoker/shuffle-wasm/node';
 import { checkDeploy, loadManifest } from './deploy';
 
@@ -81,7 +81,7 @@ function printMoney(title: string) {
   console.log('');
   console.log(title);
   if (report.openHand !== null)
-    console.log(`  (Hand #${report.openHand} was still in progress: its bets are counted as returned, as if the hand were void.)`);
+    console.log(`  (Hand ${handLabel(report.openHand, report.realFrom)} was still in progress: its bets are counted as returned, as if the hand were void.)`);
   const width = Math.max(6, ...report.results.map((r) => r.name.length));
   console.log(`  ${'Player'.padEnd(width)}  ${'Bought in'.padStart(10)}  ${'Ended with'.padStart(10)}  ${'Net'.padStart(10)}`);
   for (const r of report.results) {
@@ -107,7 +107,7 @@ console.log(`✓ Session ${report.table} verifies: ${report.records} records, ev
 if (report.resume) console.log(`  Resumed from another session (its last hand signed by ${report.resume.valid} of ${report.resume.total}).`);
 for (const h of report.hands) {
   const flag = h.outcome === 'NORMAL' ? '' : ` ${h.outcome}`;
-  console.log(`  Hand #${h.hand}${flag}: signed by ${h.signed} of ${h.players}`);
+  console.log(`  Hand ${handLabel(h.hand, report.realFrom)}${flag}: signed by ${h.signed} of ${h.players}`);
 }
 if (report.ignored) console.log(`  ${report.ignored} records ignored by the rules (stale or out of turn; kept in the log).`);
 for (const f of report.faults) console.log(`  Fault: ${f}`);

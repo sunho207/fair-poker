@@ -8,6 +8,7 @@ import {
   RANKS,
   describe,
   evaluate,
+  handLabel,
   rankOf,
   suitOf,
 } from '@fairpoker/core';
@@ -31,13 +32,13 @@ function CardText({ cards }: { cards: Card[] }) {
 
 const STREET_NAMES = { preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' };
 
-function line(state: TableState, entry: LogEntry, board: Card[], chips: Fmt): ReactNode {
+function line(state: TableState, entry: LogEntry, board: Card[], chips: Fmt, realFrom = 0): ReactNode {
   const name = (seat: number) => <b>{state.seats[seat]?.name ?? state.hand?.players[seat]?.name ?? `Seat ${seat + 1}`}</b>;
   switch (entry.t) {
     case 'start':
       return (
         <>
-          Hand #{entry.hand} · {name(entry.button)} has the button
+          Hand {handLabel(entry.hand, realFrom)} · {name(entry.button)} has the button
         </>
       );
     case 'post':
@@ -134,9 +135,11 @@ interface Props {
   receipts?: Record<number, { signed: number; players: number }>;
   /** Joins, rebuys, leaves and seat moves, with the hand they came during or after. */
   notices?: { id: number; hand: number; notice: TableNotice }[];
+  /** A practice table that started the real game: its first real hand, shown as #1. */
+  realFrom?: number;
 }
 
-export function HandLog({ current, history, onClose, receipts, notices = [] }: Props) {
+export function HandLog({ current, history, onClose, receipts, notices = [], realFrom = 0 }: Props) {
   const [open, setOpen] = useState<number | null>(null);
   const fmt = useFmt();
   const live = current.hand && current.hand.phase !== 'COMPLETE' ? current.hand : null;
@@ -165,10 +168,10 @@ export function HandLog({ current, history, onClose, receipts, notices = [] }: P
         {live && noticesFor(live.number)}
         {live && (
           <section className="log-hand log-hand-live">
-            <h3>Hand #{live.number} · In progress</h3>
+            <h3>Hand {handLabel(live.number, realFrom)} · In progress</h3>
             <ol>
               {live.log.map((e, i) => (
-                <li key={i}>{line(current, e, live.board, fmt)}</li>
+                <li key={i}>{line(current, e, live.board, fmt, realFrom)}</li>
               ))}
             </ol>
           </section>
@@ -186,7 +189,7 @@ export function HandLog({ current, history, onClose, receipts, notices = [] }: P
                 onClick={() => setOpen(expanded ? null : result.hand)}
                 aria-expanded={expanded}
               >
-                <span className="log-hand-num">#{result.hand}</span>
+                <span className="log-hand-num">{handLabel(result.hand, realFrom)}</span>
                 <span className="log-hand-board">
                   {hand.board.length > 0 ? <CardText cards={hand.board} /> : <span className="log-dim">no flop</span>}
                 </span>
@@ -206,7 +209,7 @@ export function HandLog({ current, history, onClose, receipts, notices = [] }: P
               {expanded && (
                 <ol>
                   {hand.log.map((e, i) => (
-                    <li key={i}>{line(state, e, hand.board, fmt)}</li>
+                    <li key={i}>{line(state, e, hand.board, fmt, realFrom)}</li>
                   ))}
                   {resultLines(state, result, fmt).map((l, i) => (
                     <li key={`r${i}`} className="log-result">

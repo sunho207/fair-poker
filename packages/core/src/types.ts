@@ -149,6 +149,8 @@ export type EngineEvent =
   | { type: 'SIT_IN'; seat: number }
   /** Top a busted player back up to the starting stack (between hands). */
   | { type: 'REBUY'; seat: number }
+  /** Everyone seated back to the starting stack (between hands): practice is over, the real game starts. */
+  | { type: 'RESET_STACKS' }
   /** Blinds from the next hand on (the one in progress keeps its own); the current ones cancel a change. */
   | { type: 'SET_BLINDS'; smallBlind: number; bigBlind: number }
   | { type: 'START_HAND' }

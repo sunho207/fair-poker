@@ -6,7 +6,7 @@ import type { ProtocolState } from './protocol.js';
  * record, so every browser derives the same notices from the same records. Amounts are chips.
  * Also the blinds: set by the host for the next hand ('blinds-next', or 'blinds-kept' when a
  * change is called off), and in effect once that hand is dealt ('blinds'). And practice mode turned
- * on or off.
+ * on or off, or (rules 7) the real game starting.
  */
 export type TableNotice =
   | { t: 'join'; name: string; amount: number; back: boolean }
@@ -15,7 +15,9 @@ export type TableNotice =
   | { t: 'left'; name: string; amount: number }
   | { t: 'moved'; name: string }
   | { t: 'blinds-next' | 'blinds-kept' | 'blinds'; smallBlind: number; bigBlind: number }
-  | { t: 'practice'; on: boolean };
+  | { t: 'practice'; on: boolean }
+  /** Rules 7: the host started the real game: after this hand ('real-next'), or now ('real'). */
+  | { t: 'real-next' | 'real' };
 
 export function tableNotices(prev: ProtocolState, next: ProtocolState): TableNotice[] {
   const out: TableNotice[] = [];
@@ -29,8 +31,10 @@ export function tableNotices(prev: ProtocolState, next: ProtocolState): TableNot
       moved.add(was).add(now);
     }
   });
+  // The real game starting resets the ledger: that's one notice, not a join or rebuy per player.
+  const real = next.realFrom !== prev.realFrom;
   for (const [pub, e] of Object.entries(next.ledger)) {
-    if (moved.has(pub)) continue;
+    if (moved.has(pub) || real) continue;
     const before = prev.ledger[pub];
     if (!before) {
       out.push({ t: 'join', name: e.name, amount: e.bought, back: false });
@@ -60,8 +64,10 @@ export function tableNotices(prev: ProtocolState, next: ProtocolState): TableNot
   } else if (was.nextBlinds && !pending) {
     out.push({ t: 'blinds-kept', smallBlind: now.config.smallBlind, bigBlind: now.config.bigBlind });
   }
-  // Practice mode, on or off (the host's switch).
-  if (!!prev.practice !== !!next.practice) out.push({ t: 'practice', on: !!next.practice });
+  // Rules 7: the real game, after this hand or now. Before: practice mode, on or off (the host's switch).
+  if (!prev.goLive && next.goLive) out.push({ t: 'real-next' });
+  if (real) out.push({ t: 'real' });
+  else if (!!prev.practice !== !!next.practice) out.push({ t: 'practice', on: !!next.practice });
   // Leaving during a hand: the seat goes when the hand ends.
   next.table.seats.forEach((p, seat) => {
     if (p?.leaving && !prev.table.seats[seat]?.leaving) out.push({ t: 'leaving', name: p.name });

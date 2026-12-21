@@ -79,6 +79,12 @@ export interface OnlineInfo {
   readyCheck: boolean;
   /** A practice game: the relay doesn't archive it. */
   practice: boolean;
+  /** The host started the real game during a hand: it starts when the hand ends. */
+  goLive: boolean;
+  /** The first hand of the real game, after practice (0: none). Results and history count from it. */
+  realFrom: number;
+  /** The table was made under rules that start the real game once, from practice (not a switch). */
+  oneWayPractice: boolean;
   /** Between hands with a ready check: seats not yet ready (empty once everyone is). Null otherwise. */
   waitingForReady: number[] | null;
   /** Seats that pressed Ready for the next hand. */
@@ -123,6 +129,8 @@ export interface CreateTable {
   resume?: Resume;
   /** After the first hand, deal only once everyone is ready. */
   readyCheck?: boolean;
+  /** A practice game until the host starts the real one. */
+  practice?: boolean;
 }
 
 export interface NetOptions {
@@ -541,6 +549,11 @@ export class NetTable implements TableController {
     void this.send('PRACTICE', { on });
   }
 
+  /** Host, at a practice table: start the real game (after the hand in progress). Can't be undone. */
+  startRealGame(): void {
+    void this.send('PRACTICE', { on: false });
+  }
+
   rebuy(): void {
     void this.send('REBUY', {});
   }
@@ -667,7 +680,7 @@ export class NetTable implements TableController {
         this.status = 'live';
         if (this.ps.host === null && recs.length === 0 && this.ps.lastSeq < 0) {
           if (this.create && this.relayPub) {
-            const { name, config, heroName, nextHandMs, resume, readyCheck } = this.create;
+            const { name, config, heroName, nextHandMs, resume, readyCheck, practice } = this.create;
             await this.send(
               'CREATE',
               {
@@ -677,6 +690,7 @@ export class NetTable implements TableController {
                 ...(nextHandMs ? { nextHandMs } : {}),
                 ...(resume ? { resume } : {}),
                 ...(readyCheck ? { readyCheck: true } : {}),
+                ...(practice && !resume ? { practice: true } : {}),
                 cards: 'mental',
                 rules: RULES_VERSION,
               },
@@ -972,6 +986,9 @@ export class NetTable implements TableController {
       canStart: ps.pubs.filter(Boolean).length >= 2,
       readyCheck: ps.readyCheck,
       practice: !!ps.practice,
+      goLive: !!ps.goLive,
+      realFrom: ps.realFrom ?? 0,
+      oneWayPractice: ps.rules >= 7,
       // Between hands at a ready check table: who the next deal is waiting for.
       waitingForReady:
         ps.readyCheck && ps.started && ps.table.hand !== null && !handInProgress(ps.table) && !ps.halted

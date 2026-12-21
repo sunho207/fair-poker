@@ -22,5 +22,9 @@ export function noticeText(n: TableNotice, fmt: Fmt): string {
       return `Blinds are now ${fmt(n.smallBlind)}/${fmt(n.bigBlind)}`;
     case 'practice':
       return n.on ? 'Practice mode: this game won’t be saved' : 'Practice mode off: this game will be saved';
+    case 'real-next':
+      return 'The real game starts after this hand';
+    case 'real':
+      return 'The real game has started: everyone is back to the buy-in, and results count from here';
   }
 }

@@ -193,6 +193,10 @@ function reduce(s: TableState, e: EngineEvent): void {
       p.stack = s.config.startingStack;
       return;
     }
+    case 'RESET_STACKS':
+      if (handInProgress(s)) fail('cannot reset stacks during a hand');
+      for (const p of s.seats) if (p) p.stack = s.config.startingStack;
+      return;
     case 'SET_BLINDS': {
       const next = { smallBlind: e.smallBlind, bigBlind: e.bigBlind };
       validateConfig({ ...s.config, ...next });

@@ -211,6 +211,8 @@ export interface VerifyReport {
   table: string;
   records: number;
   hands: HandReport[];
+  /** A practice table that started the real game: its first real hand (0 = none). Show hand numbers with `handLabel`. */
+  realFrom: number;
   /** Records the protocol ignored (stale, out of turn…): kept in the log, never applied. */
   ignored: number;
   /** Seats faulted for equivocation. */
@@ -246,6 +248,7 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     table: String(file?.table ?? ''),
     records: 0,
     hands: [],
+    realFrom: 0,
     ignored: 0,
     faults: [],
     stacks: [],
@@ -346,6 +349,7 @@ export async function verifySession(file: SessionFile, crypto?: CardCryptoBacken
     seats: [...names].map(([key, name]) => ({ name, key })),
   };
   const ps = session.ps;
+  report.realFrom = ps.realFrom ?? 0;
   const create = file.records[0]?.env?.body as Bodies['CREATE'] | undefined;
   if (create?.resume) report.resume = await checkResume(create.resume);
   for (const { hash, record } of ps.handRecords) {
