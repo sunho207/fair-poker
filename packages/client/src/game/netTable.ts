@@ -85,6 +85,9 @@ export interface OnlineInfo {
   realFrom: number;
   /** The table was made under rules that start the real game once, from practice (not a switch). */
   oneWayPractice: boolean;
+  /** Practice just ended: the screen has shown everyone going back to the buy-in, and the first real
+   * hand hasn't started. The felt is cleared and says the game is starting. */
+  gameStarting: boolean;
   /** Between hands with a ready check: seats not yet ready (empty once everyone is). Null otherwise. */
   waitingForReady: number[] | null;
   /** Seats that pressed Ready for the next hand. */
@@ -502,6 +505,8 @@ export class NetTable implements TableController {
   private autoReadyFor = 0;
   /** When this screen showed a hand's result: auto ready leaves it up at least RESULT_MIN_MS. */
   private resultShown: { hand: number; at: number } | null = null;
+  /** The step that ended practice (everyone back to the buy-in) has been shown. */
+  private startShown = false;
 
   setAutoReady(on: boolean): void {
     this.autoReady = on;
@@ -896,6 +901,10 @@ export class NetTable implements TableController {
     if (!behind) ms = Math.max(ms, this.holdUntil - Date.now());
     // An all-in runout: a beat of suspense before each street.
     if (!behind && type === 'REVEAL' && next.state.hand?.runout) ms = Math.max(0, this.holdUntil - Date.now()) + runoutPauseMs();
+    // Practice ends right after a hand: its result stays up a while before the table clears.
+    const result = this.resultShown;
+    if (!behind && type === 'RESET_STACKS' && result && result.hand === next.state.hand?.number)
+      ms = Math.max(ms, result.at + RESULT_MIN_MS - Date.now());
     if (type === 'DECK_READY' && !behind) this.update({ shuffling: true });
     const show = () => {
       this.queueTimer = null;
@@ -933,6 +942,7 @@ export class NetTable implements TableController {
   private display(state: TableState, event: EngineEvent | null): void {
     const before = this.snapshot.state;
     const patch: Partial<TableSnapshot> = { state };
+    if (event?.type === 'RESET_STACKS') this.startShown = true;
     // The shuffle shows from when the deck is due until it has been shuffled on screen.
     if (!event || event.type === 'DECK_READY') patch.shuffling = false;
     const finished = state.hand?.phase === 'COMPLETE' && before.hand?.phase !== 'COMPLETE';
@@ -964,6 +974,13 @@ export class NetTable implements TableController {
     return Date.now() + this.offset;
   }
 
+  /** Practice has ended on screen and the first real hand hasn't been dealt yet. */
+  private withStarting(info: OnlineInfo, shown: TableState, caughtUp: boolean): OnlineInfo {
+    const from = this.ps.realFrom ?? 0;
+    const starting = from > 0 && (shown.hand?.number ?? 0) < from && (caughtUp || this.startShown);
+    return starting ? { ...info, gameStarting: true } : info;
+  }
+
   private info(): OnlineInfo {
     const ps = this.ps;
     const seated = this.mySeat() !== null;
@@ -989,6 +1006,7 @@ export class NetTable implements TableController {
       goLive: !!ps.goLive,
       realFrom: ps.realFrom ?? 0,
       oneWayPractice: ps.rules >= 7,
+      gameStarting: false,
       // Between hands at a ready check table: who the next deal is waiting for.
       waitingForReady:
         ps.readyCheck && ps.started && ps.table.hand !== null && !handInProgress(ps.table) && !ps.halted
@@ -1074,7 +1092,7 @@ export class NetTable implements TableController {
       turnMs: this.ps.table.config.turnTimerMs,
       history: this.snapshot.history.map((h) => ({ ...h, state: this.withMine(redact(h.state, hero), hero) })),
       tableName: this.ps.name,
-      online: this.info(),
+      online: this.withStarting(this.info(), state, caughtUp),
       notices: this.notices,
       notice: this.liveNotice,
       deciding: this.decidingNow(hero, state),

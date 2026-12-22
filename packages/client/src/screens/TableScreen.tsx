@@ -263,8 +263,11 @@ const SPARKS = 14;
 
 export function TableScreen({ controller, tableName, onLeave }: Props) {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  const { state, hero, deadline, turnMs, history, preAction, shuffling } = snap;
+  const { hero, deadline, turnMs, history, preAction, shuffling } = snap;
   const online = snap.online ?? null;
+  // Practice just ended: the last practice hand is cleared off the table until the real game deals.
+  const gameStarting = !!online?.gameStarting;
+  const state = useMemo(() => (gameStarting && snap.state.hand ? { ...snap.state, hand: null } : snap.state), [gameStarting, snap.state]);
   const name = snap.tableName || tableName;
   const settings = useSettings();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1122,10 +1125,16 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                   </div>
                 </div>
                 <div className={`center-message ${complete && headline.length > 0 && !portrait ? 'center-message-result' : ''}`}>
-                  {shuffling && (
+                  {shuffling && !gameStarting && (
                     <span className="shuffling">
                       Shuffling…
                     </span>
+                  )}
+                  {gameStarting && (
+                    <div className="game-starting" role="status">
+                      <div className="game-starting-main">The game is starting</div>
+                      <div className="game-starting-sub">Everyone is back to {fmt(state.config.startingStack)}. Results count from here.</div>
+                    </div>
                   )}
                   {/* On a phone the felt has no room for it: the result goes where the controls are. */}
                   {complete && headline.length > 0 && !portrait && (
