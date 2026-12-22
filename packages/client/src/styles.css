@@ -576,12 +576,20 @@ input[type='range'] {
   font-size: var(--logo);
   font-weight: 700;
   letter-spacing: 0.32em;
+  /* Letter spacing also follows the last letter: the same space before the first keeps it centred. */
+  padding-left: 0.32em;
   text-transform: uppercase;
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.07);
 }
-.table-logo span {
-  color: rgba(233, 196, 106, 0.16);
+/* As tall as the capitals, standing on the same line. */
+.table-logo-spade {
+  height: 0.7em;
+  height: 1cap;
+  width: auto;
+  vertical-align: baseline;
+  margin-right: 0.9em;
+  fill: rgba(233, 196, 106, 0.16);
 }
 /* On a phone the deck and discards sit under the board, where the logo would go. */
 .portrait .table-logo {
@@ -943,7 +951,7 @@ input[type='range'] {
     opacity: 1;
   }
   to {
-    translate: var(--burn-to) 0.1em;
+    translate: var(--burn-x, var(--burn-to)) var(--burn-y, 0.1em);
     rotate: -14deg;
     opacity: 0;
   }
@@ -982,10 +990,28 @@ input[type='range'] {
   translate: calc(var(--k) * -0.045em) calc(var(--k) * -0.06em);
   transition: opacity 0.3s ease;
 }
-/* The discard pile: left of the deck (under slot two on phones), cards thrown in at angles. */
+/* The deck in front of the dealer (wide tables), the same size as the board's cards. It glides
+   to the next dealer when the button moves. */
+.deck-spot {
+  position: absolute;
+  translate: -50% -50%;
+  z-index: 2;
+  width: 2.7em;
+  height: calc(2.7em * 1.4);
+  /* The board's own size, so the deck matches its cards. */
+  font-size: clamp(12px, 1.75cqw, 21px);
+  transition:
+    left 0.6s cubic-bezier(0.3, 0.7, 0.3, 1),
+    top 0.6s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+.deck-spot .deck {
+  right: auto;
+  left: 0;
+}
+/* The discard pile: left of the board (beside the deck on phones), cards thrown in at angles. */
 .discards {
   position: absolute;
-  right: calc(100% + 0.9em + 2.7em + 1em);
+  right: calc(100% + 0.9em);
   top: 0;
   width: 2.7em;
   height: calc(2.7em * 1.4);
@@ -2355,8 +2381,9 @@ input[type='range'] {
 /* Board cards come off the deck. --deck-x/--deck-y are a card's way back to the deck:
    left of the first slot normally, under the first slot on phones (see .deck). */
 .board-card {
-  --deck-x: calc(-1 * (100% + 0.9em) - var(--i, 0) * (100% + 0.5em));
-  --deck-y: 0px;
+  /* Wide tables: the deck is with the dealer, --deck-dx/--deck-dy from the first slot (set by the table). */
+  --deck-x: calc(var(--deck-dx, -1 * (100% + 0.9em)) - var(--i, 0) * (100% + 0.5em));
+  --deck-y: var(--deck-dy, 0px);
 }
 .portrait .board-card {
   /* The deck is centred under the board: its left edge is 4.65em in (board 15.5em wide). */

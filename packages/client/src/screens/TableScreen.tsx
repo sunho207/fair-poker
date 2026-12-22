@@ -208,9 +208,36 @@ function layout(seat: number, hero: number, n: number, portrait: boolean, aspect
   if (pile === 'left' && tx < 0) along = -along;
   if (pile === 'below' && ty > 0) along = -along;
   const inward = portrait ? 0.1 : 0.11;
-  const buttonX = x + toX(p.nx * inward + tx * along);
-  const buttonY = y + (p.ny * inward + ty * along) * 100;
-  return { x, y, betX, betY, buttonX, buttonY, side, level: Math.abs(p.nx) > 0.8 };
+  let buttonX = x + toX(p.nx * inward + tx * along);
+  let buttonY = y + (p.ny * inward + ty * along) * 100;
+
+  // Wide tables: the dealer keeps the deck beside them, in the band between the betting line and
+  // the rail (so it's never among the bets), on the side away from their chips. Your own button
+  // goes there too, between your plate and the deck: in front of you it would be under your cards.
+  let deckX = x;
+  let deckY = y;
+  if (!portrait) {
+    const t = seatT(k, n, w, inset, portrait);
+    const band = RAIL.landscape + WOOD + 0.09;
+    const R = 0.5 - band;
+    const perimeter = 2 * (w - 1) + 2 * Math.PI * R;
+    // Both ways round the rail; take the one away from the chips (for chips below: the upper one).
+    const at = (dist: number) => {
+      const a = stadiumPoint(t + dist / perimeter, w, band);
+      const b = stadiumPoint(t - dist / perimeter, w, band);
+      const pick = pile === 'right' ? (a.x < b.x ? a : b) : pile === 'left' ? (a.x > b.x ? a : b) : a.y < b.y ? a : b;
+      return { x: toX(pick.x), y: pick.y * 100 };
+    };
+    const deck = at(0.25);
+    deckX = deck.x;
+    deckY = deck.y;
+    if (k === 0) {
+      const button = at(0.155);
+      buttonX = button.x;
+      buttonY = button.y;
+    }
+  }
+  return { x, y, betX, betY, buttonX, buttonY, deckX, deckY, side, level: Math.abs(p.nx) > 0.8 };
 }
 
 /**
@@ -267,7 +294,14 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const online = snap.online ?? null;
   // Practice just ended: the last practice hand is cleared off the table until the real game deals.
   const gameStarting = !!online?.gameStarting;
-  const state = useMemo(() => (gameStarting && snap.state.hand ? { ...snap.state, hand: null } : snap.state), [gameStarting, snap.state]);
+  // Once the next hand's shuffle starts, the finished hand comes off the table (its result has been
+  // up a while by then, and it's in the history). It stays off until the next hand is dealt, even if
+  // the shuffle pauses (e.g. catching up).
+  const clearedHand = useRef(0);
+  const last = snap.state.hand;
+  if (shuffling && last?.phase === 'COMPLETE') clearedHand.current = last.number;
+  const cleared = !!last && (gameStarting || (last.phase === 'COMPLETE' && clearedHand.current === last.number));
+  const state = useMemo(() => (cleared ? { ...snap.state, hand: null } : snap.state), [cleared, snap.state]);
   const name = snap.tableName || tableName;
   const settings = useSettings();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -350,6 +384,14 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const seatScale = felt.w === 0 || !compactUi ? 1 : clamp((portrait ? felt.w / 500 : felt.h / 470) * (state.config.maxSeats >= 7 ? 0.9 : 1), 0.5, 1);
   const heroScale = Math.min(1, seatScale * 1.18);
 
+  // On a wide table the deck sits in front of the dealer (the button; before the first hand, the
+  // first player seated). On a phone it stays by the board.
+  const dealerSeat = state.button ?? state.seats.findIndex(Boolean);
+  const dealerSpot = !portrait && dealerSeat >= 0 ? layout(dealerSeat, hero, state.config.maxSeats, portrait, aspect) : null;
+  const deckSpot = dealerSpot ? { x: dealerSpot.deckX, y: dealerSpot.deckY } : null;
+  // Where board cards and burns travel from the deck, in px (set on the board and the deck).
+  const [deckPaths, setDeckPaths] = useState<{ dx: number; dy: number; bx: number; by: number } | null>(null);
+
   // Hole cards are dealt from the deck: find where it is on the felt.
   useLayoutEffect(() => {
     const f = feltRef.current?.getBoundingClientRect();
@@ -358,11 +400,24 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
       const r = el?.getBoundingClientRect();
       return r ? { x: ((r.left + r.width / 2 - f.left) / f.width) * 100, y: ((r.top + r.height / 2 - f.top) / f.height) * 100 } : null;
     };
-    const d = centre(deckRef.current);
+    // The deck may be gliding to a new dealer: use where it's going, not where it is.
+    const d = deckSpot ?? centre(deckRef.current);
     const p = centre(pileRef.current);
-    if (d) setDeckAt(d);
-    if (p) setPileAt(p);
-  }, [felt.w, felt.h, portrait]);
+    if (d) setDeckAt((o) => (o.x === d.x && o.y === d.y ? o : d));
+    if (p) setPileAt((o) => (o.x === p.x && o.y === p.y ? o : p));
+    const slot = feltRef.current?.querySelector('.board-print')?.getBoundingClientRect();
+    if (d && p && slot) {
+      const deckX = f.left + (d.x / 100) * f.width;
+      const deckY = f.top + (d.y / 100) * f.height;
+      const next = {
+        dx: Math.round(deckX - (slot.left + slot.width / 2)),
+        dy: Math.round(deckY - (slot.top + slot.height / 2)),
+        bx: Math.round(f.left + (p.x / 100) * f.width - deckX),
+        by: Math.round(f.top + (p.y / 100) * f.height - deckY),
+      };
+      setDeckPaths((o) => (o && o.dx === next.dx && o.dy === next.dy && o.bx === next.bx && o.by === next.by ? o : next));
+    }
+  }, [felt.w, felt.h, portrait, deckSpot?.x, deckSpot?.y]);
 
   const fmt = useMemo(() => makeFmt(settings.amounts), [settings.amounts]);
 
@@ -873,6 +928,17 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     (state.nextBlinds ? ` → ${fmt(state.nextBlinds.smallBlind)}/${fmt(state.nextBlinds.bigBlind)} next hand` : '') +
     (hand ? ` · Hand ${handNumberLabel(hand.number, online?.realFrom ?? 0)}` : '');
 
+  const deck = (
+    <Deck
+      ref={deckRef}
+      handNumber={hand?.number ?? 0}
+      remaining={52 - dealtCount}
+      shuffling={shuffling}
+      burnKey={burns > 0 ? `${hand!.number}-${board}` : null}
+      burnMs={burnMs()}
+    />
+  );
+
   return (
     <FmtContext.Provider value={fmt}>
       <div
@@ -1064,7 +1130,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               <div className="table-felt" aria-hidden>
                 <div className="table-line" />
                 <div className="table-logo">
-                  Fair <span>♠</span> Poker
+                  {/* Drawn, not the ♠ character: its size differs from font to font. */}
+                  <svg className="table-logo-spade" viewBox="0 0 100 120">
+                    <path d="M50 0C50 0 0 38 0 70c0 17 13 28 28 28 9 0 16-4 20-10-1 12-6 23-15 32h34c-9-9-14-20-15-32 4 6 11 10 20 10 15 0 28-11 28-28C100 38 50 0 50 0Z" />
+                  </svg>
+                  Fair Poker
                 </div>
               </div>
 
@@ -1076,15 +1146,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     </div>
                   )}
                 </div>
-                <div className="board">
-                  <Deck
-                    ref={deckRef}
-                    handNumber={hand?.number ?? 0}
-                    remaining={52 - dealtCount}
-                    shuffling={shuffling}
-                    burnKey={burns > 0 ? `${hand!.number}-${board}` : null}
-                    burnMs={burnMs()}
-                  />
+                <div
+                  className="board"
+                  style={
+                    deckSpot && deckPaths
+                      ? ({ '--deck-dx': `${deckPaths.dx}px`, '--deck-dy': `${deckPaths.dy}px` } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {!deckSpot && deck}
                   <DiscardPile ref={pileRef} handNumber={hand?.number ?? 0} count={discards} />
                   <ShuffleShow active={shuffling} deckRef={deckRef} pileRef={pileRef} />
                   {Array.from({ length: 5 }, (_, i) => {
@@ -1339,6 +1409,21 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                 </div>
               ))}
 
+              {/* Wide tables: the deck in front of the dealer, gliding on when the button moves. */}
+              {deckSpot && (
+                <div
+                  className="deck-spot"
+                  style={
+                    {
+                      left: `${deckSpot.x}%`,
+                      top: `${deckSpot.y}%`,
+                      ...(deckPaths ? { '--burn-x': `${deckPaths.bx}px`, '--burn-y': `${deckPaths.by}px` } : {}),
+                    } as CSSProperties
+                  }
+                >
+                  {deck}
+                </div>
+              )}
               {hand && (
                 <div
                   className="dealer-button"
