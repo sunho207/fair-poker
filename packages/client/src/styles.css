@@ -4206,3 +4206,616 @@ li.go-me {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* --------------------------------------------------------------------------
+   Phones: a controller for a table shown on a shared screen
+   -------------------------------------------------------------------------- */
+
+.table-phone {
+  background: radial-gradient(120% 70% at 50% 35%, #12201a, var(--bg) 70%);
+}
+.table-screen > .phone-area {
+  grid-row: 1;
+  grid-column: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 8px calc(16px + env(safe-area-inset-left));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* The table's name and blinds, left of the Cards/Board switch and the menu (they float top right). */
+.phone-head {
+  min-height: 44px;
+  padding-right: 190px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.phone-head-name {
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phone-head-sub {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table-phone .table-fab {
+  top: calc(12px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+}
+.phone-toggle {
+  display: flex;
+  background: var(--bg-2);
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  padding: 3px;
+}
+.phone-toggle button {
+  border: none;
+  background: none;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 14px;
+}
+.phone-toggle button.on {
+  background: var(--panel-2);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+/* The band at the top of Cards: whose turn (gold when it's yours), the time left, the last move;
+   between hands, the result. */
+.phone-band {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 14px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.phone-band-turn {
+  background: linear-gradient(180deg, #3a2c0c, #241b08);
+  border-color: rgba(233, 185, 73, 0.7);
+  box-shadow: 0 0 30px rgba(233, 185, 73, 0.22);
+}
+.phone-band-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.phone-band-title {
+  font-size: 20px;
+  font-weight: 650;
+}
+.phone-band-turn .phone-band-title {
+  font-size: 24px;
+  font-weight: 750;
+  color: var(--gold-2);
+}
+.phone-band-small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.phone-band-sub {
+  font-size: 14px;
+  color: var(--muted);
+}
+.phone-band-turn .phone-band-sub {
+  color: #e7d4a6;
+}
+.phone-seconds {
+  font-size: 15px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.phone-band-turn .phone-seconds {
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--gold-2);
+}
+.phone-timebar {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.phone-timebar > div {
+  height: 100%;
+  width: 0;
+  background: var(--muted);
+  animation: phone-drain linear both;
+}
+.phone-band-turn .phone-timebar {
+  height: 5px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.phone-band-turn .phone-timebar > div,
+.phone-seat-acting .phone-timebar > div {
+  background: var(--gold);
+}
+@keyframes phone-drain {
+  from {
+    width: var(--from, 100%);
+  }
+  to {
+    width: 0;
+  }
+}
+
+/* Your hand, large and fanned. */
+.phone-cards {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.phone-hand {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.phone-hole {
+  display: flex;
+  justify-content: center;
+  gap: 0;
+  border: none;
+  background: none;
+  padding: 6px 0;
+  color: inherit;
+}
+/* As big as the screen allows, by its width and its height (a browser's bars take some). */
+.phone-hole .card,
+.phone-hole .card-slot {
+  font-size: clamp(24px, min(12vw, 6vh), 54px);
+  margin: 0 -0.12em;
+}
+.phone-card-0 {
+  rotate: -7deg;
+}
+.phone-card-1 {
+  rotate: 7deg;
+}
+.phone-hole-folded {
+  opacity: 0.35;
+}
+.phone-your-turn .phone-hole .card {
+  box-shadow:
+    0 0 0 3px rgba(233, 185, 73, 0.85),
+    0 0.3em 0.8em rgba(0, 0, 0, 0.5);
+}
+.phone-hand-name {
+  font-size: 19px;
+  font-weight: 650;
+  min-height: 1.3em;
+}
+.phone-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+.phone-net {
+  font-size: 26px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.phone-net span {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.phone-net-up,
+.phone-up {
+  color: #7ed3bd;
+}
+.phone-net-down,
+.phone-down {
+  color: #f09a93;
+}
+.phone-figures {
+  display: flex;
+  justify-content: center;
+  gap: 22px;
+  font-size: 17px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.phone-figures b {
+  color: var(--text);
+}
+
+/* The controls on a phone: no fixed height, one column of full-size buttons. */
+.table-phone .controls {
+  height: auto;
+  min-height: 0;
+  padding: 10px calc(16px + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  border-top: none;
+  background: none;
+  align-items: stretch;
+}
+.table-phone .controls .dock {
+  max-width: none;
+}
+.table-phone .dock-row {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+/* One button alone takes the whole row. */
+.table-phone .dock-row > :only-child {
+  grid-column: 1 / -1;
+}
+.table-phone .btn {
+  min-height: 60px;
+  border-radius: 16px;
+  font-size: 17px;
+}
+.table-phone .btn kbd,
+.table-phone .mic-key {
+  display: none;
+}
+/* Before your turn: the check or call option across the width, the other two under it. */
+.table-phone .dock-row > .btn-pre:nth-child(2) {
+  grid-column: 1 / -1;
+  order: -1;
+}
+.table-phone .dock-actor {
+  display: none;
+}
+.phone-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.phone-act-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.phone-voice-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.phone-voice-confirm .voice-confirm-label {
+  flex: 1;
+}
+
+/* The result is in the band at the top already. */
+.table-phone .result-in-dock {
+  display: none;
+}
+/* Notices and errors show inside the phone view (above your cards), not over the controls. */
+.table-phone .controls .toast {
+  display: none;
+}
+.phone-notice {
+  align-self: center;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: rgba(24, 58, 49, 0.9);
+  border: 1px solid #2b6555;
+  color: #d4f2e8;
+  font-size: 13px;
+  text-align: center;
+  animation: pop-in 0.2s ease both;
+}
+.phone-notice-error {
+  background: #3a1f20;
+  border-color: #6b3335;
+  color: #f6cfcc;
+}
+
+/* The bet-size sheet, up from the bottom over the cards. */
+.raise-sheet-wrap {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(4, 8, 6, 0.62);
+  display: flex;
+  align-items: flex-end;
+  animation: rise-in 0.18s ease both;
+}
+.raise-sheet {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--panel);
+  border-top: 1px solid var(--line-2);
+  border-radius: 22px 22px 0 0;
+  padding: 10px 16px calc(24px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 -20px 40px rgba(0, 0, 0, 0.5);
+}
+.raise-sheet-grip {
+  align-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.22);
+}
+.raise-sheet-head {
+  font-size: 15px;
+  color: var(--muted);
+}
+.raise-sheet-amount {
+  text-align: center;
+  font-size: 48px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  margin-top: -8px;
+}
+.raise-sheet .presets {
+  flex-wrap: wrap;
+}
+.raise-sheet .preset {
+  min-height: 48px;
+  flex: 1;
+}
+.raise-sheet .nudge {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  font-size: 22px;
+}
+.raise-sheet-go {
+  min-height: 60px;
+  border-radius: 16px;
+  font-size: 19px;
+}
+.raise-sheet-cancel {
+  align-self: center;
+  min-height: 44px;
+  padding: 0 18px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* Board: the table as a list. */
+.phone-board {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.phone-board-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+  color: var(--muted);
+}
+.phone-board-head b {
+  color: var(--text);
+}
+.phone-board-cards {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.phone-board-cards .card,
+.phone-board-cards .card-slot {
+  font-size: clamp(16px, 5.6vw, 24px);
+}
+.phone-board-result {
+  text-align: center;
+  font-size: 14px;
+  color: var(--muted);
+}
+.phone-board-result div:first-child {
+  font-weight: 650;
+  color: var(--text);
+}
+.phone-section-label {
+  font-size: 13px;
+  color: var(--muted);
+}
+.phone-seats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.phone-seat {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.phone-seat-acting {
+  background: #1d1a0e;
+  border-color: rgba(233, 185, 73, 0.8);
+}
+.phone-seat-you {
+  background: #12241e;
+  border-color: rgba(63, 179, 154, 0.55);
+}
+.phone-seat-folded {
+  opacity: 0.5;
+}
+.phone-seat-open {
+  background: none;
+  border-style: dashed;
+  border-color: var(--line-2);
+  padding: 8px 8px 8px 14px;
+}
+.phone-seat-open-name {
+  flex: 1;
+  color: var(--muted);
+}
+.phone-avatar {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  background: #233029;
+  color: #c9d6cf;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+.phone-seat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.phone-seat-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.phone-you {
+  font-weight: 400;
+  color: var(--muted);
+}
+.phone-pos {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #c9d6cf;
+}
+.phone-pos-d {
+  background: #eee;
+  color: #222;
+}
+.phone-seat-line {
+  font-size: 13px;
+  color: var(--muted);
+}
+.phone-seat-acting .phone-seat-line,
+.phone-seat-acting .phone-seconds {
+  color: var(--gold-2);
+  font-size: 13px;
+}
+.phone-seat .phone-timebar {
+  height: 3px;
+  margin-top: 4px;
+}
+.phone-shown {
+  display: flex;
+  gap: 3px;
+}
+.phone-shown .card {
+  font-size: 10px;
+}
+.phone-bet {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--gold-ink);
+  background: var(--gold);
+  border-radius: 999px;
+  padding: 3px 9px;
+}
+.phone-stack {
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  min-width: 58px;
+  text-align: right;
+}
+.phone-sit {
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  border: none;
+  background: linear-gradient(180deg, var(--gold-2), var(--gold));
+  color: var(--gold-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+/* Joining: the table's name, blinds and buy-in, then your name. */
+.phone-join {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.phone-join h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 750;
+}
+.phone-join-sub {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+.phone-join .join-field {
+  max-width: none;
+}
+.phone-join .join-name {
+  min-height: 52px;
+  font-size: 18px;
+  text-align: left;
+  border-radius: 14px;
+}
+
+/* --------------------------------------------------------------------------
+   The shared display: the table for everyone on phones (no seat, no controls)
+   -------------------------------------------------------------------------- */
+
+/* Only the messages (joins, results, the game starting): no buttons. */
+.table-display .controls > :not(.toast) {
+  display: none;
+}
+.table-display .controls {
+  height: 64px;
+  border-top: none;
+  background: none;
+}
+.table-qr {
+  position: absolute;
+  left: calc(14px + env(safe-area-inset-left));
+  bottom: 14px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(10, 16, 14, 0.85);
+  border: 1px solid var(--line);
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.table-qr-code {
+  width: 132px;
+  height: 132px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.table-qr-code svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

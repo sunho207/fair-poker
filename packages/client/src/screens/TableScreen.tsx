@@ -26,7 +26,8 @@ import {
 import { ActionBar, Dock, DockStatus, PreActions } from '../components/ActionBar';
 import { Chip, ChipPile, ChipStack, breakdown } from '../components/Chips';
 import { HandLog, resultLines } from '../components/HandLog';
-import { Invite, InviteSheet } from '../components/Invite';
+import { Invite, InviteSheet, TableQr } from '../components/Invite';
+import { PhoneBoard, PhoneCards, lastMoveOf } from '../components/PhoneViews';
 import { BuildBadge } from '../components/BuildBadge';
 import { noticeText } from '../game/noticeText';
 import { potChips, sweptBets } from '../game/potChips';
@@ -50,6 +51,10 @@ interface Props {
   controller: TableController;
   tableName: string;
   onLeave: () => void;
+  /** This screen shows the table for everyone in the room (a laptop or a TV): no seat, no controls. */
+  display?: boolean;
+  /** Turn this screen into the shared display, or back to playing here. */
+  onDisplay?: (on: boolean) => void;
 }
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -288,7 +293,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 const SPARKS = 14;
 
-export function TableScreen({ controller, tableName, onLeave }: Props) {
+export function TableScreen({ controller, tableName, onLeave, display = false, onDisplay }: Props) {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const { hero, deadline, turnMs, history, preAction, shuffling } = snap;
   const online = snap.online ?? null;
@@ -315,12 +320,20 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const portrait = useMediaQuery('(max-aspect-ratio: 1/1)');
   // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
   const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
+  // A phone is a controller (your cards and the controls, or the table as a list): the table itself
+  // is on a shared screen. Touch screens whose short side is under 600px; tablets keep the table.
+  // The shared display, only for a screen with no seat here (it would otherwise show its own cards).
+  const showing = display && !online?.seated;
+  const phone = useMediaQuery('(pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 599px)') && !showing;
+  const [phoneView, setPhoneView] = useState<'cards' | 'board' | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   // Practice tables: a short tour, the first time (until skipped or done on this device), once
   // seated (so it doesn't cover the seats of someone just arriving).
   const [tourOpen, setTourOpen] = useState(false);
   const practice = !!online?.practice;
   const seated = !!online?.seated;
+  // Cards once you have a seat (the shared screen shows the table); the list until then, to sit down.
+  const view = phoneView ?? (seated || !online ? 'cards' : 'board');
   useEffect(() => {
     if (practice && seated && online?.status === 'live' && !tourDone()) setTourOpen(true);
     if (!practice) setTourOpen(false);
@@ -740,6 +753,21 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     return describe(evaluate([...cards, ...hand.board]));
   };
 
+  /** Take an open seat under the name typed in (on the felt, or in a phone's list). */
+  const sitAt = (seat: number) => {
+    const who = savedName();
+    if (!who) {
+      setError('Enter your name first');
+      document.querySelector<HTMLInputElement>('.join-name')?.focus();
+      return;
+    }
+    const err = controller.takeSeat?.(seat, who);
+    if (err) {
+      setError(err);
+      document.querySelector<HTMLInputElement>('.join-name')?.focus();
+    }
+  };
+
   const onAct = (a: Action) => {
     const err = controller.act(a);
     if (err) setError(err);
@@ -806,7 +834,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         );
       if (claiming)
         return (
-          <Dock caption="Tap your name at the table. The host will be asked to move your seat and chips to this device.">
+          <Dock caption={`Tap your name ${phone ? 'below' : 'at the table'}. The host will be asked to move your seat and chips to this device.`}>
             <button className="btn btn-call" type="button" onClick={() => setClaiming(false)}>
               Cancel
             </button>
@@ -817,14 +845,30 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           Already playing on another device?
         </button>
       );
+      // A laptop or a TV can be the table everyone looks at, while they play on their phones.
+      const showTable = onDisplay && !phone && (
+        <button className="chip-btn" type="button" onClick={() => onDisplay(true)}>
+          Show the table for phones
+        </button>
+      );
+      // A phone takes the name and the seat in its Board view; the controls only say where the table is.
+      if (phone && o.freeSeats.length)
+        return (
+          <Dock tone="quiet">
+            <DockStatus>The table is on the shared screen · your phone holds your cards</DockStatus>
+            {elsewhere}
+          </Dock>
+        );
       return o.freeSeats.length ? (
-        <Dock caption="Enter your name, then pick an open seat">
+        <Dock caption="Enter your name, then pick an open seat · or show the table here for everyone on phones">
           <JoinName />
+          {showTable}
           {elsewhere}
         </Dock>
       ) : (
         <Dock tone="quiet">
           <DockStatus>The table is full · Watching</DockStatus>
+          {showTable}
           {elsewhere}
         </Dock>
       );
@@ -928,6 +972,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     (state.nextBlinds ? ` → ${fmt(state.nextBlinds.smallBlind)}/${fmt(state.nextBlinds.bigBlind)} next hand` : '') +
     (hand ? ` · Hand ${handNumberLabel(hand.number, online?.realFrom ?? 0)}` : '');
 
+  // Phones: notices and errors show in the phone view, not over the controls.
+  const phoneMessage = error
+    ? { text: error, error: true, id: `e-${error}` }
+    : online?.ending && !online.ended
+      ? { text: 'The host ended the game · this is the last hand', id: 'ending' }
+      : snap.notice
+        ? { text: snap.notice.notices.map((n) => noticeText(n, fmt)).join(' · '), id: snap.notice.id }
+        : null;
+
   const deck = (
     <Deck
       ref={deckRef}
@@ -942,7 +995,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   return (
     <FmtContext.Provider value={fmt}>
       <div
-        className={`table-screen ${compactUi ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
+        className={`table-screen ${showing ? 'table-display' : ''} ${phone ? 'table-phone' : ''} ${compactUi && !phone ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
         onPointerDown={unlockAudio}
       >
         {/* No top bar: the table menu floats over the table's top-right corner. */}
@@ -955,10 +1008,21 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               Practice
             </span>
           )}
+          {phone && seated && (
+            <div className="phone-toggle" role="tablist" aria-label="Show">
+              <button type="button" role="tab" aria-selected={view === 'cards'} className={view === 'cards' ? 'on' : ''} onClick={() => setPhoneView('cards')}>
+                Cards
+              </button>
+              <button type="button" role="tab" aria-selected={view === 'board'} className={view === 'board' ? 'on' : ''} onClick={() => setPhoneView('board')}>
+                Board
+              </button>
+            </div>
+          )}
           <SettingsMenu
             floating
             info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
             onInvite={online ? () => setInviteOpen(true) : undefined}
+            onPlayHere={showing && onDisplay ? () => onDisplay(false) : undefined}
             sitOut={
               heroPlayer
                 ? { out: heroPlayer.sittingOut, toggle: () => (heroPlayer.sittingOut ? controller.sitIn() : controller.sitOut()) }
@@ -1101,6 +1165,60 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           </div>
         )}
 
+        {showing && online && online.status === 'live' && online.freeSeats.length > 0 && <TableQr link={online.link} />}
+        {phone ? (
+          <main className="phone-area">
+            {seated && (
+              <header className="phone-head">
+                <div className="phone-head-name">{name || 'Fair Poker'}</div>
+                <div className="phone-head-sub">{practice ? `${blindsLine} · Practice` : blindsLine}</div>
+              </header>
+            )}
+            {view === 'cards' && seated ? (
+              <PhoneCards
+                message={phoneMessage}
+                state={state}
+                hero={hero}
+                deadline={deadline}
+                turnMs={turnMs}
+                headline={headline}
+                handName={handLabel(heroHs, hero)}
+                lastSentence={lastMoveOf(hand, (e) => logSentence(state, e, fmt, online?.realFrom ?? 0))}
+                nightNet={online?.ledger.find((e) => e.me)?.net ?? null}
+              />
+            ) : (
+              <PhoneBoard
+                message={phoneMessage}
+                state={state}
+                hero={hero}
+                deadline={deadline}
+                turnMs={turnMs}
+                headline={headline}
+                openSeats={online && !online.seated && online.status === 'live' && !claiming ? online.freeSeats : []}
+                onSit={sitAt}
+                claimSeats={online && claiming && !online.seated ? online.movableSeats : []}
+                onClaim={(seat) => {
+                  controller.moveSeat?.(seat);
+                  setClaiming(false);
+                }}
+                join={
+                  online && !online.seated && online.status === 'live' && online.freeSeats.length > 0 && !claiming
+                    ? {
+                        title: `Join ${name || 'the table'}`,
+                        sub: `Blinds ${fmt(state.config.smallBlind)}/${fmt(state.config.bigBlind)} · Buy-in ${fmt(state.config.startingStack)}`,
+                        field: (
+                          <>
+                            <div className="phone-section-label">Your name</div>
+                            <JoinName />
+                          </>
+                        ),
+                      }
+                    : null
+                }
+              />
+            )}
+          </main>
+        ) : (
         <main className="table-area">
           <div className={`felt-wrap ${portrait ? 'portrait' : 'landscape'} ${short ? 'short' : ''} ${(portrait || short) && n >= 7 ? 'crowded' : ''}`}>
             <div
@@ -1221,6 +1339,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
 
               {online &&
                 !online.seated &&
+                !showing &&
                 online.status === 'live' &&
                 online.freeSeats.map((seat) => {
                   const pos = layout(seat, hero, n, portrait, aspect);
@@ -1230,19 +1349,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                       type="button"
                       className="seat-open"
                       style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                      onClick={() => {
-                        const who = savedName();
-                        if (!who) {
-                          setError('Enter your name first');
-                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
-                          return;
-                        }
-                        const err = controller.takeSeat?.(seat, who);
-                        if (err) {
-                          setError(err);
-                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
-                        }
-                      }}
+                      onClick={() => sitAt(seat)}
                     >
                       Sit here
                     </button>
@@ -1439,6 +1546,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             </div>
           </div>
         </main>
+        )}
 
         {/* Your turn fills the controls; every other state sits in the middle of them. */}
         <footer className={`controls ${legal ? '' : 'controls-centred'} ${hurry && legal ? 'controls-hurry' : ''} ${urgent && legal ? 'controls-urgent' : ''}`}>
@@ -1468,7 +1576,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               </div>
             )
           )}
-          {!(online && onlineDock(online)) && oddsBanner}
+          {/* Phones: the Call button says the price, and there's no room for a line over the cards. */}
+          {!phone && !(online && onlineDock(online)) && oddsBanner}
           {snap.showdown && controller.chooseShowdown && confirmMuck ? (
             // Mucking a hand that can still win gives up the pot: asked once. If time runs out, it's shown.
             <Dock
@@ -1529,6 +1638,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             onlineDock(online)
           ) : legal ? (
             <ActionBar
+              phone={phone}
               legal={legal}
               pot={hand ? potTotal(hand) : 0}
               bigBlind={state.config.bigBlind}
@@ -1674,6 +1784,8 @@ const DiscardPile = forwardRef<HTMLDivElement, { handNumber: number; count: numb
 });
 
 interface SettingsProps {
+  /** The shared display: become a playing screen again. */
+  onPlayHere?: () => void;
   /** Phones: a round button floating over the table, and the top bar's items in the menu. */
   floating?: boolean;
   info?: { name: string; sub: string };
@@ -1782,7 +1894,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   // The controls can move to the right only on a wide screen (a phone on its side already has them there).
   const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
@@ -1843,6 +1955,12 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
           )}
           {(onInvite || sitOut || onHistory) && (
             <>
+              {onPlayHere && (
+                <button className="settings-item settings-item-stack" role="menuitem" type="button" onClick={() => { setOpen(false); onPlayHere(); }}>
+                  <span>Play here instead</span>
+                  <small>Stop showing the table for phones</small>
+                </button>
+              )}
               {onInvite && (
                 <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onInvite(); }}>
                   <span>Invite friends</span>

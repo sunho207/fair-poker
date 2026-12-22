@@ -14,6 +14,8 @@ interface Props {
   pot: number;
   bigBlind: number;
   onAct: (action: Action) => void;
+  /** A phone: Call across the width, Fold and Raise under it; Raise opens a sheet with the sizes. */
+  phone?: boolean;
 }
 
 /** Voice has been asked for this visit (mic switched on, or Space held): keep the mic ready. */
@@ -24,7 +26,9 @@ let micWanted = false;
  * presets and a typed amount. Keyboard: F fold, C check/call, R or Enter
  * bet/raise, arrow keys nudge the size.
  */
-export function ActionBar({ legal, pot, bigBlind, onAct }: Props) {
+export function ActionBar({ legal, pot, bigBlind, onAct, phone = false }: Props) {
+  /** Phones: the bet-size sheet is open. */
+  const [sheet, setSheet] = useState(false);
   const { minTo, maxTo } = legal;
   const fmt = useFmt();
   // The amount box speaks the same units as the table: dollars ("2.50") or chips ("250").
@@ -46,6 +50,7 @@ export function ActionBar({ legal, pot, bigBlind, onAct }: Props) {
   useEffect(() => {
     setTo(minTo);
     setText(toInput(minTo));
+    setSheet(false);
   }, [minTo, maxTo, legal.currentBet]);
 
   const presets = useMemo(() => {
@@ -346,50 +351,7 @@ export function ActionBar({ legal, pot, bigBlind, onAct }: Props) {
   const allInLabel = to >= maxTo;
   const verb = legal.isBet ? 'Bet' : 'Raise to';
 
-  return (
-    <div className="action-bar" role="group" aria-label="Your action">
-      {pending && (
-        <div className="voice-confirm" role="alertdialog" aria-live="assertive" aria-label={
-            confirmMs === null
-              ? `${pending.cmd.label}: say OK or Confirm`
-              : `${pending.cmd.label} in ${voiceDelay} second${voiceDelay === 1 ? '' : 's'}`
-          }>
-          <div className="voice-confirm-main">
-            <span className="voice-confirm-label">{pending.cmd.label}</span>
-            <span className="voice-confirm-heard">
-              {confirmMs === null ? (
-                <>
-                  Say <b>“OK”</b> or <b>“Confirm”</b> · heard “{pending.heard.trim()}”
-                </>
-              ) : (
-                <>Heard “{pending.heard.trim()}”</>
-              )}
-            </span>
-          </div>
-          <button type="button" className="btn btn-pre voice-cancel" onClick={() => setPending(null)} autoFocus>
-            Cancel <kbd>Esc</kbd>
-          </button>
-          <button
-            type="button"
-            className="btn btn-raise voice-go"
-            onClick={() => {
-              onAct(pending.cmd.action);
-              setPending(null);
-            }}
-          >
-            {confirmMs === null ? 'Confirm' : 'Do it now'} <kbd>↵</kbd>
-          </button>
-          {confirmMs !== null && (
-            <div className="voice-countdown" style={{ animationDuration: `${confirmMs}ms` }} aria-hidden />
-          )}
-        </div>
-      )}
-      {voiceNote && !pending && <div className="voice-note">{voiceNote}</div>}
-      {/* Live caption: what the recogniser is hearing right now. */}
-      {voice && partial && !pending && !voiceNote && <div className="voice-caption">“{partial}”</div>}
-      {legal.canBetOrRaise && (
-        <div className="sizing">
-          {/* One row of shortcuts, in the style you pick with the switch at its end. */}
+  const presetRow = (
           <div className="presets" role="group" aria-label="Bet size shortcuts">
             {sizing === 'pot' &&
               presets.map((p) => (
@@ -478,6 +440,145 @@ export function ActionBar({ legal, pot, bigBlind, onAct }: Props) {
             )}
             <SizingSwitch value={sizing} />
           </div>
+  );
+
+  if (phone) {
+    const callLabel = legal.canCheck ? 'Check' : legal.callIsAllIn ? `Call all-in ${fmt(legal.callAmount)}` : `Call ${fmt(legal.callAmount)}`;
+    return (
+      <div className="action-bar phone-actions" role="group" aria-label="Your action">
+        {pending && (
+          <div className="voice-confirm phone-voice-confirm" role="alertdialog" aria-label={pending.cmd.label}>
+            <span className="voice-confirm-label">{pending.cmd.label}</span>
+            <button type="button" className="btn btn-pre voice-cancel" onClick={() => setPending(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-raise voice-go"
+              onClick={() => {
+                onAct(pending.cmd.action);
+                setPending(null);
+              }}
+            >
+              {confirmMs === null ? 'Confirm' : 'Now'}
+            </button>
+          </div>
+        )}
+        {voiceNote && !pending && <div className="voice-note">{voiceNote}</div>}
+        <button className="btn btn-call phone-act-main" type="button" onClick={() => onAct(callOrCheck())}>
+          {callLabel}
+        </button>
+        {(!legal.canCheck || legal.canBetOrRaise) && (
+          <div className="phone-act-row">
+            {!legal.canCheck && (
+              <button className="btn btn-fold" type="button" onClick={() => onAct({ kind: 'fold' })}>
+                Fold
+              </button>
+            )}
+            {legal.canBetOrRaise && (
+              <button className="btn btn-raise" type="button" onClick={() => setSheet(true)}>
+                {legal.isBet ? 'Bet' : 'Raise'}
+              </button>
+            )}
+          </div>
+        )}
+        {sheet &&
+          createPortal(
+            <div className="raise-sheet-wrap" onPointerDown={(e) => e.target === e.currentTarget && setSheet(false)}>
+              <section className="raise-sheet" role="dialog" aria-label={legal.isBet ? 'Bet' : 'Raise'}>
+                <div className="raise-sheet-grip" aria-hidden />
+                <div className="raise-sheet-head">{legal.isBet ? 'Bet' : 'Raise to'}</div>
+                <div className="raise-sheet-amount">{fmt(to)}</div>
+                {presetRow}
+                <div className="slider-row">
+                  <button className="nudge" type="button" onClick={() => setSize(to - bigBlind)} aria-label="Smaller">
+                    −
+                  </button>
+                  <input
+                    className="slider"
+                    type="range"
+                    min={minTo}
+                    max={maxTo}
+                    step={1}
+                    value={to}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      const snapped = raw >= maxTo ? maxTo : raw <= minTo ? minTo : Math.round(raw / bigBlind) * bigBlind;
+                      setSize(snapped);
+                    }}
+                    aria-label="Bet size"
+                  />
+                  <button className="nudge" type="button" onClick={() => setSize(to + bigBlind)} aria-label="Bigger">
+                    +
+                  </button>
+                </div>
+                <button
+                  className="btn btn-raise raise-sheet-go"
+                  type="button"
+                  disabled={!sizeOk}
+                  onClick={() => {
+                    setSheet(false);
+                    onAct(aggressive());
+                  }}
+                >
+                  {allInLabel ? `All in ${fmt(to)}` : `${verb} ${fmt(to)}`}
+                </button>
+                <button className="raise-sheet-cancel" type="button" onClick={() => setSheet(false)}>
+                  Cancel
+                </button>
+              </section>
+            </div>,
+            document.body,
+          )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="action-bar" role="group" aria-label="Your action">
+      {pending && (
+        <div className="voice-confirm" role="alertdialog" aria-live="assertive" aria-label={
+            confirmMs === null
+              ? `${pending.cmd.label}: say OK or Confirm`
+              : `${pending.cmd.label} in ${voiceDelay} second${voiceDelay === 1 ? '' : 's'}`
+          }>
+          <div className="voice-confirm-main">
+            <span className="voice-confirm-label">{pending.cmd.label}</span>
+            <span className="voice-confirm-heard">
+              {confirmMs === null ? (
+                <>
+                  Say <b>“OK”</b> or <b>“Confirm”</b> · heard “{pending.heard.trim()}”
+                </>
+              ) : (
+                <>Heard “{pending.heard.trim()}”</>
+              )}
+            </span>
+          </div>
+          <button type="button" className="btn btn-pre voice-cancel" onClick={() => setPending(null)} autoFocus>
+            Cancel <kbd>Esc</kbd>
+          </button>
+          <button
+            type="button"
+            className="btn btn-raise voice-go"
+            onClick={() => {
+              onAct(pending.cmd.action);
+              setPending(null);
+            }}
+          >
+            {confirmMs === null ? 'Confirm' : 'Do it now'} <kbd>↵</kbd>
+          </button>
+          {confirmMs !== null && (
+            <div className="voice-countdown" style={{ animationDuration: `${confirmMs}ms` }} aria-hidden />
+          )}
+        </div>
+      )}
+      {voiceNote && !pending && <div className="voice-note">{voiceNote}</div>}
+      {/* Live caption: what the recogniser is hearing right now. */}
+      {voice && partial && !pending && !voiceNote && <div className="voice-caption">“{partial}”</div>}
+      {legal.canBetOrRaise && (
+        <div className="sizing">
+          {/* One row of shortcuts, in the style you pick with the switch at its end. */}
+          {presetRow}
           <div className="slider-row">
             <button className="nudge" type="button" onClick={() => setSize(to - bigBlind)} aria-label="Smaller">
               −
