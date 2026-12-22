@@ -111,6 +111,12 @@ test('practice, then the real game: everyone is told, a tour shows once, and the
     await a.page.waitForTimeout(300);
   }
   for (const p of [a.page, b.page]) await expect(p.locator('.practice-tag')).toHaveCount(0);
+  // The table is cleared and says the game is starting, until the first real hand is dealt.
+  for (const p of [a.page, b.page]) {
+    await expect(p.locator('.game-starting')).toContainText('The game is starting');
+    await expect(p.locator('.board .board-card')).toHaveCount(0);
+  }
+  await a.page.screenshot({ path: 'test-results/practice-starting.png' });
   const { realFrom, ledger } = await ps(a.page);
   expect(realFrom).toBeGreaterThan(1);
   // The same players, back to the buy-in, results from zero.
@@ -125,6 +131,7 @@ test('practice, then the real game: everyone is told, a tour shows once, and the
     for (const p of [a.page, b.page]) await p.keyboard.press('c').catch(() => {});
     await a.page.waitForTimeout(300);
   }
+  for (const p of [a.page, b.page]) await expect(p.locator('.game-starting')).toHaveCount(0);
   await a.page.keyboard.press('h');
   const labels = await a.page.locator('.log-hand-num').allTextContents();
   // Real hands count from #1 again, and practice hands aren't listed.
