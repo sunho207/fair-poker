@@ -337,6 +337,16 @@ input[type='range'] {
     grid-template-columns: 1fr;
   }
 }
+/* Narrow phones: tighter choices, and a row that still doesn't fit goes onto a second line. */
+@media (max-width: 420px) {
+  .field .segmented {
+    flex-wrap: wrap;
+  }
+  .field .segmented button {
+    font-size: 0.8rem;
+    padding-inline: 0.15em;
+  }
+}
 
 /* --------------------------------------------------------------------------
    Table screen layout
@@ -581,6 +591,11 @@ input[type='range'] {
   text-transform: uppercase;
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.07);
+  transition: opacity 0.3s ease;
+}
+/* Bets are on it: only the felt behind them. */
+.table-logo-covered {
+  opacity: 0;
 }
 /* As tall as the capitals, standing on the same line. */
 .table-logo-spade {
@@ -602,6 +617,7 @@ input[type='range'] {
 
 /* Seven or more players on a phone: no room for everyone's chip piles (the amount is on the
    plate), and smaller name plates so neighbours don't overlap. */
+.no-piles .seat:not(.seat-hero) .seat-chips,
 .crowded .seat:not(.seat-hero) .seat-chips {
   display: none;
 }
@@ -995,6 +1011,7 @@ input[type='range'] {
 .deck-spot {
   position: absolute;
   translate: -50% -50%;
+  scale: var(--deck-s, 1);
   z-index: 2;
   width: 2.7em;
   height: calc(2.7em * 1.4);
@@ -3252,6 +3269,9 @@ input[type='range'] {
 .table-compact .seat-hero.seat-pile-left .seat-chips {
   right: calc(100% + 28px);
 }
+.roomy.portrait .seat-hero.seat-pile-right .seat-chips {
+  left: calc(100% + 28px);
+}
 /* Seven or more seats on a phone: your neighbours sit close, so your pile is smaller too. */
 .table-compact .crowded .seat-hero .seat-chips {
   --chip: 10px;
@@ -4846,6 +4866,7 @@ li.go-me {
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
   overflow: hidden;
+  outline: none;
 }
 .fx-head {
   display: flex;

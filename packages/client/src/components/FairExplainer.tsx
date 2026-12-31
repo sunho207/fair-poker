@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { type Card, parseCard } from '@fairpoker/core';
 import { prefersReducedMotion } from '../hooks';
@@ -676,26 +676,44 @@ export function FairExplainer({ onClose }: { onClose: () => void }) {
   const last = index === CHAPTERS.length - 1;
   const Scene = chapter.Scene;
 
+  // The table behind can't be reached while this is open (no focus, no clicks), and gets its focus back after.
+  const sheet = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      } else if (e.key === 'ArrowRight' && !last) {
-        e.stopPropagation();
-        setIndex((i) => i + 1);
-      } else if (e.key === 'ArrowLeft' && index > 0) {
-        e.stopPropagation();
-        setIndex((i) => i - 1);
-      }
+    const root = document.getElementById('root');
+    const before = document.activeElement;
+    if (root) root.inert = true;
+    sheet.current?.focus();
+    return () => {
+      if (root) root.inert = false;
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
     };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  // Every key stays here, so none of them plays the hand behind: F would fold, Enter would raise. Only the
+  // table's listeners miss out: Enter and Space still press the button in focus.
+  useEffect(() => {
+    const held = new Set<string>();
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.stopPropagation();
+      held.add(e.code);
+      if (e.key === 'Escape') onClose();
+      else if (e.key === 'ArrowRight' && !last) setIndex((i) => i + 1);
+      else if (e.key === 'ArrowLeft' && index > 0) setIndex((i) => i - 1);
+    };
+    // A key pressed before this opened is let go at the table too (Space held to talk).
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (held.delete(e.code)) e.stopPropagation();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
   }, [index, last, onClose]);
 
   return createPortal(
     <div className="fx" role="dialog" aria-modal="true" aria-labelledby="fx-title" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="fx-sheet">
+      <div className="fx-sheet" ref={sheet} tabIndex={-1}>
         <div className="fx-head">
           <span className="fx-kicker">How is this fair?</span>
           <span className="fx-count">
