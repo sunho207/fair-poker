@@ -21,6 +21,8 @@ export interface Player {
   consecutiveTimeouts: number;
   /** Leaves the table when the current hand ends. */
   leaving: boolean;
+  /** A computer player (run by someone's browser). Absent for people. */
+  computer?: true;
 }
 
 export type Phase =
@@ -143,7 +145,7 @@ export interface TableState {
 
 export type EngineEvent =
   /** `stack` restores a stack (resuming a session); default the starting stack. */
-  | { type: 'SIT'; seat: number; name: string; stack?: number }
+  | { type: 'SIT'; seat: number; name: string; stack?: number; computer?: boolean }
   | { type: 'LEAVE'; seat: number }
   | { type: 'SIT_OUT'; seat: number }
   | { type: 'SIT_IN'; seat: number }

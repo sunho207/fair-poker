@@ -29,7 +29,8 @@ import {
  *
  * Archive: when an ARCHIVE bucket (R2) is bound, each table's session goes to
  * sessions/<date>/<table name>.json (e.g. friday-night.json; -2, -3... when another table of that
- * day has the same name), the same file as "Export session", which verify-cli checks. While the
+ * day has the same name), the same file as "Export session", which verify-cli checks. A table that has
+ * had a computer player goes under bots/ instead (moved there if it was already under sessions/). While the
  * table plays, the new records are saved each minute as small part files beside it
  * (friday-night/000000123.json); once it has been quiet for 10 minutes, and before an idle table
  * is forgotten, the whole file is built from storage and the parts are removed. Nothing reads the
@@ -300,22 +301,28 @@ export class TableRoom extends DurableObject<Env> {
     this.core = null;
   }
 
-  /** Where this table's session goes in the archive, without .json (chosen once, then kept). */
+  /**
+   * Where this table's session goes in the archive, without .json: sessions/, or bots/ for a table
+   * that has had a computer player. Chosen once, then kept; if a computer joins a table already
+   * archived under sessions/, what's there moves to bots/.
+   */
   private async archiveBase(core: RelayCore, bucket: R2Bucket): Promise<string> {
+    const folder = (await this.ctx.storage.get<boolean>('bots')) ? 'bots' : 'sessions';
     const saved = await this.ctx.storage.get<string>('archiveBase');
-    if (saved) return saved;
+    if (saved?.startsWith(`${folder}/`)) return saved;
     const [first] = await core.store.read(0, 1);
     const day = new Date(first!.ts).toISOString().slice(0, 10);
     const name = archiveName(first, core.tableId);
     // The first free name that day: no file and no parts of another table's under it.
     let base = '';
     for (let n = 1; ; n++) {
-      base = `sessions/${day}/${name}${n > 1 ? `-${n}` : ''}`;
+      base = `${folder}/${day}/${name}${n > 1 ? `-${n}` : ''}`;
       const whole = await bucket.head(`${base}.json`);
       const parts = await bucket.list({ prefix: `${base}/`, limit: 1, include: ['customMetadata'] });
       const owner = whole?.customMetadata?.table ?? parts.objects[0]?.customMetadata?.table;
       if (!owner || owner === core.tableId) break;
     }
+    if (saved) await moveArchive(bucket, core.tableId, saved, base);
     await this.ctx.storage.put('archiveBase', base);
     return base;
   }
@@ -441,6 +448,10 @@ export class TableRoom extends DurableObject<Env> {
       if (Number(b?.rules) >= 7) await this.ctx.storage.put('realGame', true);
       if (b?.practice === true && Number(b?.rules) >= 7) await this.ctx.storage.put('practice', true);
     }
+    // A computer player sat down: the table is archived under bots/ from now on (see archiveBase).
+    if (rec.kind === 'env' && rec.env?.type === 'JOIN' && (rec.env.body as { computer?: unknown } | null)?.computer === true) {
+      await this.ctx.storage.put('bots', true);
+    }
     if (rec.kind === 'env' && rec.env?.type === 'PRACTICE') {
       const on = (rec.env.body as { on?: unknown } | null)?.on;
       // Rules 7 tables only ever leave practice (the game ignores turning it back on).
@@ -479,4 +490,21 @@ function trySend(ws: WebSocket, data: string): void {
   } catch {
     // Closed meanwhile: it will catch up from the backlog when it reconnects.
   }
+}
+
+/** Move a table's archive (its part files and whole file, whichever there are) from one base to another. */
+async function moveArchive(bucket: R2Bucket, table: string, from: string, to: string): Promise<void> {
+  const move = async (key: string, toKey: string) => {
+    const obj = await bucket.get(key);
+    if (!obj || obj.customMetadata?.table !== table) return;
+    await bucket.put(toKey, obj.body, { httpMetadata: obj.httpMetadata, customMetadata: obj.customMetadata });
+    await bucket.delete(key);
+  };
+  let cursor: string | undefined;
+  do {
+    const listed = await bucket.list({ prefix: `${from}/`, limit: 1000, cursor });
+    for (const o of listed.objects) await move(o.key, `${to}/${o.key.slice(from.length + 1)}`);
+    cursor = listed.truncated ? listed.cursor : undefined;
+  } while (cursor);
+  await move(`${from}.json`, `${to}.json`);
 }

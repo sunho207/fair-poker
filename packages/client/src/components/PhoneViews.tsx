@@ -290,6 +290,7 @@ export function PhoneBoard({ state, hero, deadline, turnMs, headline, openSeats,
               <span className="phone-avatar">{initials(p.name)}</span>
               <span className="phone-seat-main">
                 <span className="phone-seat-name">
+                  {p.computer && <span className="seat-cpu" aria-label="Computer player">CPU</span>}
                   {p.name}
                   {seat === hero && <span className="phone-you"> (you)</span>}
                   {position && <span className={`phone-pos ${position === 'D' ? 'phone-pos-d' : ''}`}>{position}</span>}

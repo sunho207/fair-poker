@@ -209,7 +209,12 @@ export function Seat(props: SeatProps) {
           ) : mucked && !props.handComplete ? (
             <div className="seat-name seat-action action-fold">Muck</div>
           ) : (
-            <div className="seat-name" title={player.name}>
+            <div className="seat-name" title={player.computer ? `${player.name} (computer player)` : player.name}>
+              {player.computer && (
+                <span className="seat-cpu" aria-label="Computer player">
+                  CPU
+                </span>
+              )}
               {player.name}
             </div>
           )}

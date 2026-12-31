@@ -50,6 +50,8 @@ jobs:
             args: e2e/online.spec.ts --grep "six browsers"
           - group: disconnects
             args: e2e/disconnect.spec.ts e2e/moveSeat.spec.ts e2e/practice.spec.ts e2e/sharedScreen.spec.ts
+          - group: computer players
+            args: e2e/computers.spec.ts
           - group: reloads and archive
             args: e2e/checkpoint.spec.ts e2e/archive.spec.ts e2e/autoReady.spec.ts e2e/release.spec.ts
           - group: table and crypto
@@ -77,7 +79,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - run: npx playwright install --with-deps chrome chromium firefox webkit
-      # Each machine starts its own local relay (wrangler dev, with local Durable Objects and R2) and
+      # Each machine starts its own local relay (`npm run dev:local`: wrangler dev, with local Durable Objects and R2) and
       # client dev server (playwright.config.ts).
       - run: npx playwright test ${{ matrix.args }}
       - if: failure()

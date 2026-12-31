@@ -32,6 +32,8 @@ import { BuildBadge } from '../components/BuildBadge';
 import { noticeText } from '../game/noticeText';
 import { potChips, sweptBets } from '../game/potChips';
 import { Verification } from '../components/Verification';
+import { FairExplainer } from '../components/FairExplainer';
+import { type ComputerEntry, addComputer, computersAt, removeComputer, startComputers, stopComputers } from '../game/computers';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
 import { PracticeTour, resetTour, tourDone } from '../components/PracticeTour';
@@ -55,6 +57,9 @@ interface Props {
   display?: boolean;
   /** Turn this screen into the shared display, or back to playing here. */
   onDisplay?: (on: boolean) => void;
+  /** Computer players to seat once this browser has made the table and sat down (from the lobby). */
+  addComputers?: number;
+  onComputersAdded?: () => void;
 }
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -293,10 +298,44 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 const SPARKS = 14;
 
-export function TableScreen({ controller, tableName, onLeave, display = false, onDisplay }: Props) {
+export function TableScreen({ controller, tableName, onLeave: leaveTable, display = false, onDisplay, addComputers = 0, onComputersAdded }: Props) {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const { hero, deadline, turnMs, history, preAction, shuffling } = snap;
   const online = snap.online ?? null;
+
+  // This browser's computer players at this table: started with the page (after a reload they take up
+  // their seats again), stopped when it goes. Leaving the table takes them with you.
+  const tableId = online?.tableId ?? null;
+  const [, setComputerTick] = useState(0);
+  useEffect(() => {
+    if (!tableId) return;
+    startComputers(tableId);
+    return () => stopComputers(tableId);
+  }, [tableId]);
+  const myComputers = tableId ? computersAt(tableId) : [];
+  const seatNames = snap.state.seats.flatMap((p) => (p ? [p.name] : []));
+  const addOneComputer = () => {
+    const free = online?.freeSeats ?? [];
+    if (!tableId || !free.length) return;
+    addComputer(tableId, free[0]!, seatNames);
+    setComputerTick((n) => n + 1);
+  };
+  // From the lobby: once this browser has made the table and sat down, seat the computers asked for.
+  const lobbyComputers = useRef(addComputers);
+  useEffect(() => {
+    if (!tableId || lobbyComputers.current <= 0 || !online?.isHost || !online.seated || online.status !== 'live') return;
+    const free = [...online.freeSeats];
+    const n = Math.min(lobbyComputers.current, free.length);
+    lobbyComputers.current = 0;
+    onComputersAdded?.();
+    const names = [...seatNames];
+    for (let i = 0; i < n; i++) names.push(addComputer(tableId, free[i]!, names).name);
+    setComputerTick((x) => x + 1);
+  });
+  const onLeave = () => {
+    if (tableId) for (const c of computersAt(tableId)) removeComputer(tableId, c.id);
+    leaveTable();
+  };
   // Practice just ended: the last practice hand is cleared off the table until the real game deals.
   const gameStarting = !!online?.gameStarting;
   // Once the next hand's shuffle starts, the finished hand comes off the table (its result has been
@@ -330,6 +369,7 @@ export function TableScreen({ controller, tableName, onLeave, display = false, o
   // Practice tables: a short tour, the first time (until skipped or done on this device), once
   // seated (so it doesn't cover the seats of someone just arriving).
   const [tourOpen, setTourOpen] = useState(false);
+  const [fairOpen, setFairOpen] = useState(false);
   const practice = !!online?.practice;
   const seated = !!online?.seated;
   // Cards once you have a seat (the shared screen shows the table); the list until then, to sit down.
@@ -1021,6 +1061,19 @@ export function TableScreen({ controller, tableName, onLeave, display = false, o
           <SettingsMenu
             floating
             info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
+            onFair={() => setFairOpen(true)}
+            computers={
+              online?.isHost && tableId && !online.ending && !online.ended
+                ? {
+                    list: myComputers,
+                    add: online.freeSeats.length ? addOneComputer : undefined,
+                    remove: (id) => {
+                      removeComputer(tableId, id);
+                      setComputerTick((n) => n + 1);
+                    },
+                  }
+                : undefined
+            }
             onInvite={online ? () => setInviteOpen(true) : undefined}
             onPlayHere={showing && onDisplay ? () => onDisplay(false) : undefined}
             sitOut={
@@ -1093,6 +1146,7 @@ export function TableScreen({ controller, tableName, onLeave, display = false, o
         </div>
         {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
         {tourOpen && <PracticeTour onClose={() => setTourOpen(false)} />}
+        {fairOpen && <FairExplainer onClose={() => setFairOpen(false)} />}
 
         {online?.outdated && (
           <div className="halt-banner" role="alert">
@@ -1810,6 +1864,10 @@ interface SettingsProps {
   online: boolean;
   onExport?: () => void;
   onVerify?: () => void;
+  /** Opens "How is this fair?". */
+  onFair: () => void;
+  /** Host: the computer players this browser runs here; add one (when a seat is free) or take one off. */
+  computers?: { list: (ComputerEntry & { leaving: boolean })[]; add?: () => void; remove: (id: string) => void };
   heroInHand: boolean;
   onLeave: () => void;
 }
@@ -1894,7 +1952,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   // The controls can move to the right only on a wide screen (a phone on its side already has them there).
   const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
@@ -2044,9 +2102,27 @@ function SettingsMenu({ floating, info, onInvite, onPlayHere, sitOut, autoReady,
             ))}
           </div>
 
+          {computers && (
+            <>
+              <div className="settings-group">Computer players</div>
+              <button className="settings-item settings-item-stack" role="menuitem" type="button" disabled={!computers.add} onClick={() => computers.add?.()}>
+                <span>Add a computer player</span>
+                <small>{computers.add ? 'Plays from this browser, with its own keys' : 'No free seat'}</small>
+              </button>
+              {computers.list.map((c) => (
+                <button key={c.id} className="settings-item settings-item-stack" role="menuitem" type="button" disabled={c.leaving} onClick={() => computers.remove(c.id)}>
+                  <span>Remove {c.name}</span>
+                  {c.leaving && <small>Leaving after this hand</small>}
+                </button>
+              ))}
+            </>
+          )}
+          <div className="settings-group">Fair play</div>
+          <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onFair(); }}>
+            <span>How is this fair?</span>
+          </button>
           {(onExport || onVerify) && (
             <>
-              <div className="settings-group">Session</div>
               {onVerify && (
                 <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onVerify(); }}>
                   <span>Verify session</span>

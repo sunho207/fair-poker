@@ -6,11 +6,11 @@ import { type Browser, type Page, expect, test } from '@playwright/test';
  * tour shows the first time, which Skip puts away for good on that device. The host's Start game (in
  * the table menu) then starts the real game, once: the same players, back to the buy-in, results and
  * history from the next hand, and the whole game is archived.
- * Needs the relay started with --var ARCHIVE_QUIET_MS:20000 (as npm run dev does).
+ * Needs the relay started with --var ARCHIVE_QUIET_MS:20000 (as npm run dev and dev:local do).
  */
 
 test.use({ channel: 'chrome' });
-const R2 = 'http://127.0.0.1:8787/cdn-cgi/local/explorer/api/r2/buckets/fairpoker-archive/objects';
+const R2 = 'http://127.0.0.1:8787/cdn-cgi/local/explorer/api/r2/buckets/fairpoker-prod/objects';
 const keys = async (): Promise<{ key: string; size: number }[]> => ((await (await fetch(R2)).json()) as { result: { key: string; size: number }[] }).result;
 
 async function player(browser: Browser, name: string, practice = false) {

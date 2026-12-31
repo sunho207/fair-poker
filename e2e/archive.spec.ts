@@ -11,7 +11,7 @@ import { join } from 'node:path';
  */
 
 test.use({ channel: 'chrome' });
-const R2 = 'http://127.0.0.1:8787/cdn-cgi/local/explorer/api/r2/buckets/fairpoker-archive/objects';
+const R2 = 'http://127.0.0.1:8787/cdn-cgi/local/explorer/api/r2/buckets/fairpoker-prod/objects';
 
 async function player(browser: Browser, name: string) {
   const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });

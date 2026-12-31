@@ -35,7 +35,7 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Fair by design',
-    body: 'Nobody, not even the server, can see or arrange the cards: every player helps shuffle, and every shuffle is proven. “Verify session” in the menu checks the whole game.',
+    body: 'Nobody, not even the server, can see or arrange the cards: every player helps shuffle, and every shuffle is proven. “How is this fair?” in the ⚙ menu shows how, and “Verify session” checks the whole game.',
   },
   {
     title: 'Settings',

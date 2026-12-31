@@ -14,6 +14,8 @@ export interface LobbySettings {
   readyCheck?: boolean;
   /** Online: a practice game until the host starts the real one. */
   practice?: boolean;
+  /** Computer players to seat once the table is made (run in this browser). */
+  computers?: number;
 }
 
 /** In cents: 5¢/10¢, 10¢/25¢, 25¢/50¢, 50¢/$1, $1/$2. */
@@ -42,6 +44,7 @@ function load(): Partial<{
   timer: number;
   readyCheck: boolean;
   practice: boolean;
+  computers: number;
 }> {
   try {
     return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
@@ -62,6 +65,10 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
   const [timer, setTimer] = useState(saved.timer ?? 30);
   const [readyCheck, setReadyCheck] = useState<boolean>(() => saved.readyCheck === true);
   const [practice, setPractice] = useState<boolean>(() => saved.practice === true);
+  const [computers, setComputers] = useState(saved.computers ?? 0);
+  // At least one seat stays free for you; at most five computers.
+  const maxComputers = Math.min(5, seats - 1);
+  const computerCount = Math.min(computers, maxComputers);
   const [resume, setResume] = useState<{ resume: Resume; signed: number; players: number } | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
 
@@ -89,7 +96,7 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
     e.preventDefault();
     if (!name || buyInError) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ heroName: name, tableName, seats, blinds, buyIn, timer, readyCheck, practice }));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ heroName: name, tableName, seats, blinds, buyIn, timer, readyCheck, practice, computers: computerCount }));
     } catch {
       // Storage unavailable: the lobby just won't remember these next time.
     }
@@ -98,6 +105,7 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
       ...(readyCheck ? { readyCheck: true } : {}),
       // A continued session goes on with its stacks: no practice first.
       ...(practice && !resume ? { practice: true } : {}),
+      ...(computerCount > 0 ? { computers: computerCount } : {}),
       heroName: name,
       tableName: tableName.trim() || 'Poker night',
       config: {
@@ -220,6 +228,24 @@ export function Lobby({ onStart }: { onStart: (s: LobbySettings) => void }) {
               ))}
             </div>
           </div>
+        </div>
+
+        <div className="field">
+          <span>Computer players</span>
+          <div className="segmented" role="radiogroup" aria-label="Computer players">
+            {Array.from({ length: maxComputers + 1 }, (_, n) => (
+              <button key={n} type="button" role="radio" aria-checked={n === computerCount} className={n === computerCount ? 'on' : ''} onClick={() => setComputers(n)}>
+                {n === 0 ? 'None' : n}
+              </button>
+            ))}
+          </div>
+          {computerCount > 0 && (
+            <small className="lobby-note-small">
+              They sit down as soon as the table is made, and play by the same rules as everyone: their own keys, their own shuffle,
+              only their own cards. They run in this browser, so keep this page open. Friends can still join; add or remove
+              computers from the table menu.
+            </small>
+          )}
         </div>
 
         <div className="field">

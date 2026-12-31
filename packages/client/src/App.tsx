@@ -17,6 +17,8 @@ export function App() {
   const [net, setNet] = useState<NetTable | null>(null);
   /** Settings for a table this browser is creating, used once when it connects. */
   const creating = useRef<CreateTable | undefined>(undefined);
+  /** Computer players to seat at the table this browser is creating. */
+  const computers = useRef(0);
 
   useEffect(() => {
     const onHash = () => {
@@ -54,6 +56,8 @@ export function App() {
         tableName=""
         onLeave={leaveOnline}
         display={showing}
+        addComputers={computers.current}
+        onComputersAdded={() => (computers.current = 0)}
         // In the link, so a TV that reloads stays the table's display. Not a new history entry.
         onDisplay={(on) => location.replace(`#/t/${tableId}${on ? '/show' : ''}`)}
       />
@@ -76,6 +80,7 @@ export function App() {
           ...(settings.readyCheck ? { readyCheck: true } : {}),
           ...(settings.practice ? { practice: true } : {}),
         };
+        computers.current = settings.computers ?? 0;
         location.hash = `#/t/${newTableId()}`;
       }}
     />

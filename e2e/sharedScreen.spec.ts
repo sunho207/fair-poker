@@ -95,5 +95,15 @@ test('a laptop shows the table for two phones: QR to join, Cards and Board on th
   await expect(tv).not.toHaveURL(/\/show$/);
   await expect(tv.locator('.table-qr')).toHaveCount(0);
 
+  // "How is this fair?" walks through every chapter, on a phone.
+  await b.page.getByRole('button', { name: 'Table menu' }).click();
+  await b.page.getByRole('menuitem', { name: 'How is this fair?' }).click();
+  const fair = b.page.getByRole('dialog', { name: 'No dealer to trust' });
+  await expect(fair).toBeVisible();
+  for (let i = 0; i < 8; i++) await b.page.locator('.fx').getByRole('button', { name: 'Next' }).click();
+  await expect(b.page.getByRole('dialog', { name: 'Checking the whole game' })).toBeVisible();
+  await b.page.locator('.fx').getByRole('button', { name: 'Done' }).click();
+  await expect(b.page.locator('.fx')).toHaveCount(0);
+
   for (const c of [a.context, b.context, tvContext]) await c.close();
 });

@@ -31,8 +31,40 @@ name = "TABLE_LIMIT"
 namespace_id = "1002"
 simple = { limit = 5, period = 60 }
 
-# Archive: every table's session is kept here (sessions/<date>/<table>.json). Create the bucket once:
-#   wrangler r2 bucket create fairpoker-archive
+# Archive: every table's session is kept here (sessions/<date>/<table>.json; tables with computer players
+# under bots/). Create the bucket once:
+#   wrangler r2 bucket create fairpoker-prod
+# (fairpoker-archive, the bucket before 1.2.0, is kept for soft-deleted sessions.)
 [[r2_buckets]]
 binding = "ARCHIVE"
-bucket_name = "fairpoker-archive"
+bucket_name = "fairpoker-prod"
+
+# Local development (`npm run dev`): the relay runs on this machine, but its archive is the
+# fairpoker-development bucket on Cloudflare, so games played on localhost never mix with the real archive.
+# Needs `wrangler login`. `npm run dev:local` (the browser tests, CI) keeps a local bucket instead, with no
+# login. Bindings aren't inherited by an environment, so the ones above are repeated; it's only for
+# `wrangler dev`, never deployed.
+[env.development]
+name = "fairpoker-relay-development"
+
+[env.development.vars]
+ALLOWED_ORIGINS = "https://sunho207.github.io"
+
+[[env.development.durable_objects.bindings]]
+name = "TABLES"
+class_name = "TableRoom"
+
+[[env.development.ratelimits]]
+name = "STT_LIMIT"
+namespace_id = "1001"
+simple = { limit = 6, period = 60 }
+
+[[env.development.ratelimits]]
+name = "TABLE_LIMIT"
+namespace_id = "1002"
+simple = { limit = 5, period = 60 }
+
+[[env.development.r2_buckets]]
+binding = "ARCHIVE"
+bucket_name = "fairpoker-development"
+remote = true
