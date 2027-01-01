@@ -44,7 +44,7 @@ import { RESULT_BEAT_MS, SHOWDOWN_CHOICE_MS, riverBeforeResult, showBeforeResult
 import { holeDealMs, runoutPauseMs, runoutStreetMs, streetMs, speedFactor, shuffleMs } from './pacing';
 import { seatSigner } from './seatKey';
 import { cryptoWorker } from '../crypto/shuffle';
-import { loadHandKey, saveHandKey } from './handKeys';
+import { type StoredHandKey, loadHandKey, saveHandKey } from './handKeys';
 import { dropCheckpoint, loadCheckpoint, saveCheckpoint } from './checkpointStore';
 import { StoredVerdicts } from './verdictCache';
 import type { PreAction, TableController, TableSnapshot } from './controller';
@@ -140,6 +140,18 @@ export interface NetOptions {
   tableId: string;
   /** Present when this browser is creating the table. */
   create?: CreateTable;
+  /** A computer player, run in its own Web Worker (computer.worker.ts). */
+  computer?: ComputerSeat;
+}
+
+/**
+ * What a computer player brings instead of this browser's: its own seat key and its own crypto module
+ * (in its worker). It keeps nothing in the browser's storage: its hand keys live in its worker's
+ * memory, and it never saves a checkpoint.
+ */
+export interface ComputerSeat {
+  signer: Signer;
+  crypto: ReturnType<typeof cryptoWorker>;
 }
 
 /** How long the relay gets to produce a record an envelope builds on before we call it a fork. */
@@ -386,18 +398,27 @@ export class NetTable implements TableController {
   private savedSeq = 0;
   private savedHand = -1;
   private saving: Promise<unknown> = Promise.resolve();
+  /** A computer player (see ComputerSeat), or null for the person at this browser. */
+  private readonly computer: ComputerSeat | null;
+  /** The crypto module: the page's worker, or a computer player's own. */
+  private readonly cw: ReturnType<typeof cryptoWorker>;
+  /** A computer player's hand keys, in memory. */
+  private memoryKeys = new Map<string, StoredHandKey>();
 
   constructor(opts: NetOptions) {
     this.tableId = opts.tableId;
     this.create = opts.create;
+    this.computer = opts.computer ?? null;
+    this.cw = this.computer?.crypto ?? cryptoWorker();
+    if (this.computer) this.autoReady = true;
     // Mental poker tables check every proof in the crypto worker (clear tables never call it).
     try {
-      this.autoReady = localStorage.getItem(`fairpoker.autoReady.${opts.tableId}`) === '1';
+      if (!this.computer) this.autoReady = localStorage.getItem(`fairpoker.autoReady.${opts.tableId}`) === '1';
     } catch {
       // Storage unavailable: off.
     }
     this.verdicts = new StoredVerdicts(opts.tableId);
-    this.session = new TableSession(opts.tableId, cryptoWorker(), this.verdicts);
+    this.session = new TableSession(opts.tableId, this.cw, this.verdicts);
     this.sent = new SentLog(opts.tableId);
     this.snapshot = {
       state: this.ps.table,
@@ -412,14 +433,14 @@ export class NetTable implements TableController {
     // Load the seat key, then connect (on a later tick: a table created and dropped at once, as in
     // React's dev double mount, never dials).
     // Pick up from this browser's checkpoint, if it has one (only newer records are then fetched).
-    void Promise.all([seatSigner(), this.restoreCheckpoint()]).then(([signer]) => {
+    void Promise.all([this.computer?.signer ?? seatSigner(), this.computer ? null : this.restoreCheckpoint()]).then(([signer]) => {
       this.signer = signer;
       this.pub = signer.pub;
       setTimeout(() => this.connect(), 0);
     });
-    if (import.meta.env.DEV) (window as unknown as { __fairpoker?: NetTable }).__fairpoker = this;
+    if (import.meta.env.DEV && !this.computer) (window as unknown as { __fairpoker?: NetTable }).__fairpoker = this;
     this.loop = setInterval(() => this.housekeeping(), 250);
-    window.addEventListener('beforeunload', this.onUnload);
+    if (!this.computer) window.addEventListener('beforeunload', this.onUnload);
   }
 
   /**
@@ -455,7 +476,7 @@ export class NetTable implements TableController {
 
   /** Re-check the whole session from scratch, as verify-cli would. */
   verify(): Promise<VerifyReport> {
-    return verifySession(this.session.export(), cryptoWorker());
+    return verifySession(this.session.export(), this.cw);
   }
 
   // ---- player actions -------------------------------------------------------
@@ -568,7 +589,7 @@ export class NetTable implements TableController {
     if (this.mySeat() !== null) return null;
     const clean = name.trim().slice(0, 24);
     if (nameTaken(this.ps, clean, this.pub)) return `Someone here is already called ${clean}. If that's you on another device, tap "Already playing on another device?". Otherwise pick another name.`;
-    void this.send('JOIN', { name: clean, seat });
+    void this.send('JOIN', { name: clean, seat, ...(this.computer ? { computer: true } : {}) });
     return null;
   }
 
@@ -598,7 +619,7 @@ export class NetTable implements TableController {
 
   destroy(): void {
     this.destroyed = true;
-    window.removeEventListener('beforeunload', this.onUnload);
+    if (!this.computer) window.removeEventListener('beforeunload', this.onUnload);
     clearInterval(this.loop);
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     if (this.offerTimer) clearTimeout(this.offerTimer);
@@ -1173,10 +1194,10 @@ export class NetTable implements TableController {
     if (this.dutiesDone.has(duty)) return;
     this.foldBusy = true;
     try {
-      const key = loadHandKey(this.tableId, mh.hand);
+      const key = this.loadKey(mh.hand);
       const player = mh.keys.findIndex((k) => k.seat === seat);
       if (!key || player < 0) return;
-      const cw = cryptoWorker();
+      const cw = this.cw;
       const h = await this.session.crypto!.handle(mh.hand, mh.deckId);
       const tokens = [];
       for (const position of positions) {
@@ -1189,6 +1210,16 @@ export class NetTable implements TableController {
     } finally {
       this.foldBusy = false;
     }
+  }
+
+  private loadKey(hand: number): StoredHandKey | null {
+    return this.computer ? (this.memoryKeys.get(String(hand)) ?? null) : loadHandKey(this.tableId, hand);
+  }
+
+  private saveKey(hand: number, key: StoredHandKey): void {
+    if (!this.computer) return saveHandKey(this.tableId, hand, key);
+    this.memoryKeys.set(String(hand), key);
+    for (const h of this.memoryKeys.keys()) if (Number(h) <= hand - 3) this.memoryKeys.delete(h);
   }
 
   /** Before connecting: take up this browser's checkpoint of the table, if it holds together. */
@@ -1215,7 +1246,7 @@ export class NetTable implements TableController {
   private abandonCheckpoint(): void {
     console.warn('[table] the checkpoint does not fit the relay\'s records: replaying from the start');
     void dropCheckpoint(this.tableId);
-    this.session = new TableSession(this.tableId, cryptoWorker(), this.verdicts);
+    this.session = new TableSession(this.tableId, this.cw, this.verdicts);
     this.restoredFrom = null;
     this.restoreUnconfirmed = false;
     this.savedSeq = 0;
@@ -1229,6 +1260,7 @@ export class NetTable implements TableController {
 
   /** After a hand is over: save a checkpoint (in the background), once per hand. */
   private maybeCheckpoint(): void {
+    if (this.computer) return;
     const hand = this.ps.handRecords.at(-1)?.record.hand;
     if (hand === undefined || hand === this.savedHand) return;
     const cp = this.session.checkpoint();
@@ -1261,12 +1293,12 @@ export class NetTable implements TableController {
     if (seat === null) return;
     this.dutyBusy = true;
     try {
-      const cw = cryptoWorker();
+      const cw = this.cw;
       const runner = this.session.crypto!;
       // Our own hole cards, once everyone else's shares for them are in.
       const hand = this.ps.table.hand;
       if (mh && hand && hand.number === mh.hand && hand.phase !== 'SHUFFLE' && hand.phase !== 'DEAL_HOLE' && hand.players[seat] && this.myHole?.hand !== mh.hand) {
-        const key = loadHandKey(this.tableId, mh.hand);
+        const key = this.loadKey(mh.hand);
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (key && player >= 0) {
           const h = await runner.handle(mh.hand, mh.deckId);
@@ -1358,7 +1390,7 @@ export class NetTable implements TableController {
           if (await this.send('MUCK', {}, w.anchorHash, mh.hand)) this.dutiesDone.add(duty);
           return;
         }
-        const key = loadHandKey(this.tableId, mh.hand);
+        const key = this.loadKey(mh.hand);
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (!key || player < 0) return; // our key is gone (storage cleared): the deadline will fault us
         const h = await runner.handle(mh.hand, mh.deckId);
@@ -1395,11 +1427,11 @@ export class NetTable implements TableController {
 
   /** This browser's hand key for `hand` (made once, and kept so a reload can carry on). */
   private async handKey(hand: number): Promise<{ secret: Uint8Array; public: Uint8Array; proof: Uint8Array }> {
-    const saved = loadHandKey(this.tableId, hand);
+    const saved = this.loadKey(hand);
     if (saved) return saved;
-    const k = await cryptoWorker().keygen(handContext(this.tableId, hand));
+    const k = await this.cw.keygen(handContext(this.tableId, hand));
     const key = { secret: k.secret, public: k.public, proof: k.proof };
-    saveHandKey(this.tableId, hand, key);
+    this.saveKey(hand, key);
     return key;
   }
 
@@ -1455,12 +1487,12 @@ export class NetTable implements TableController {
     if (!offer || seat === null || this.ps.mh || mh?.hand !== offer.hand) return;
     void (async () => {
       try {
-        const key = loadHandKey(this.tableId, offer.hand);
+        const key = this.loadKey(offer.hand);
         const player = mh.keys.findIndex((k) => k.seat === seat);
         if (!key || player < 0) return;
         // Still the last hand's verified state (no new hand has started): its handle.
         const h = await this.session.crypto!.handle(offer.hand, mh.deckId);
-        const cw = cryptoWorker();
+        const cw = this.cw;
         const tokens = [];
         for (const position of holePositions(mh.order, seat)) {
           const t = await cw.revealToken(h, position, key.secret, player);

@@ -101,3 +101,14 @@ function useCopy(text: string): { done: boolean; run: () => void } {
   };
   return { done, run: () => void run() };
 }
+
+/** The shared screen's corner: a QR code for phones in the room to scan and join. */
+export function TableQr({ link }: { link: string }) {
+  const svg = useMemo(() => renderSVG(link, { border: 2, whiteColor: '#fff', blackColor: '#111' }), [link]);
+  return (
+    <div className="table-qr">
+      <div className="table-qr-code" role="img" aria-label="QR code for the table link" dangerouslySetInnerHTML={{ __html: svg }} />
+      <span>Scan to join</span>
+    </div>
+  );
+}

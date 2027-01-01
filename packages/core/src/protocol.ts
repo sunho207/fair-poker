@@ -72,7 +72,8 @@ export interface Bodies {
     practice?: boolean;
   };
   /** Take a seat. */
-  JOIN: { name: string; seat: number };
+  /** `computer`: a computer player, run by someone's browser with its own keys (shown as one; its table is archived under bots/). */
+  JOIN: { name: string; seat: number; computer?: boolean };
   /** Host only: start dealing. */
   START: Record<string, never>;
   /**
@@ -652,7 +653,7 @@ function envelope(ps: ProtocolState, env: Envelope, run: (e: EngineEvent) => voi
       if (nameTaken(ps, String(b.name ?? ''), env.pub)) ignore('name taken');
       // Resumed table: a player from the record gets their stack back (once).
       const restored = ps.resume?.[env.pub];
-      run({ type: 'SIT', seat: b.seat, name: String(b.name ?? ''), ...(restored ? { stack: restored.stack } : {}) });
+      run({ type: 'SIT', seat: b.seat, name: String(b.name ?? ''), ...(restored ? { stack: restored.stack } : {}), ...(b.computer === true ? { computer: true } : {}) });
       if (restored) delete ps.resume![env.pub];
       ps.pubs[b.seat] = env.pub;
       ps.moves = ps.moves.filter((m) => m.pub !== env.pub);

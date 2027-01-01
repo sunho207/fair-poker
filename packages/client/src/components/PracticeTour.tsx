@@ -15,11 +15,11 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Your cards',
-    body: 'Your two cards are at the bottom of the table. Only you can see them: they open on your device alone.',
+    body: 'Only you can see your two cards: they open on your device alone. On a phone they fill the Cards view; Board shows the table as a list, for when the shared screen is out of sight.',
   },
   {
     title: 'Your turn',
-    body: 'When it’s your turn, a ring runs around your name. Fold, check or call, or raise with the buttons, or F, C and R on a keyboard. Before your turn you can pre-select a move.',
+    body: 'When it’s your turn, it says so and your timer runs (a ring round your name on the table). Fold, check or call, or raise with the buttons, or F, C and R on a keyboard. Before your turn you can pre-select a move.',
   },
   {
     title: 'Bet sizes',
@@ -35,7 +35,7 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Fair by design',
-    body: 'Nobody, not even the server, can see or arrange the cards: every player helps shuffle, and every shuffle is proven. “Verify session” in the menu checks the whole game.',
+    body: 'Nobody, not even the server, can see or arrange the cards: every player helps shuffle, and every shuffle is proven. “How is this fair?” in the ⚙ menu shows how, and “Verify session” checks the whole game.',
   },
   {
     title: 'Settings',

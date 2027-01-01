@@ -15,7 +15,7 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
   },
   webServer: [
-    { command: 'npm run dev -w @fairpoker/relay', url: 'http://127.0.0.1:8787/', reuseExistingServer: true, timeout: 60_000 },
+    { command: 'npm run dev:local -w @fairpoker/relay', url: 'http://127.0.0.1:8787/', reuseExistingServer: true, timeout: 60_000 },
     { command: 'npm run dev -w @fairpoker/client', url: 'https://localhost:5199/', ignoreHTTPSErrors: true, reuseExistingServer: true, timeout: 60_000 },
   ],
 });

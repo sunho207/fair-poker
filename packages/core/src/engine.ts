@@ -170,7 +170,7 @@ export function legalActions(state: TableState, seat: number): LegalActions | nu
 function reduce(s: TableState, e: EngineEvent): void {
   switch (e.type) {
     case 'SIT':
-      return sit(s, e.seat, e.name, e.stack);
+      return sit(s, e.seat, e.name, e.stack, e.computer);
     case 'LEAVE': {
       const p = playerAt(s, e.seat);
       if (handInProgress(s) && s.hand!.players[e.seat]) p.leaving = true;
@@ -253,7 +253,7 @@ function activeHand(s: TableState): Hand {
   return s.hand;
 }
 
-function sit(s: TableState, seat: number, name: string, stack?: number): void {
+function sit(s: TableState, seat: number, name: string, stack?: number, computer?: boolean): void {
   checkSeatIndex(s, seat);
   if (s.seats[seat]) fail(`seat ${seat} is taken`);
   const trimmed = name.trim();
@@ -265,6 +265,8 @@ function sit(s: TableState, seat: number, name: string, stack?: number): void {
     sittingOut: false,
     consecutiveTimeouts: 0,
     leaving: false,
+    // Only when set, so a table of people has exactly the state it always had.
+    ...(computer === true ? { computer: true as const } : {}),
   };
 }
 

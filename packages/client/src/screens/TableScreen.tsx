@@ -26,11 +26,15 @@ import {
 import { ActionBar, Dock, DockStatus, PreActions } from '../components/ActionBar';
 import { Chip, ChipPile, ChipStack, breakdown } from '../components/Chips';
 import { HandLog, resultLines } from '../components/HandLog';
-import { Invite, InviteSheet } from '../components/Invite';
+import { Invite, InviteSheet, TableQr } from '../components/Invite';
+import { PhoneBoard, PhoneCards, lastMoveOf } from '../components/PhoneViews';
 import { BuildBadge } from '../components/BuildBadge';
 import { noticeText } from '../game/noticeText';
+import { type Box, clearSpots } from '../game/betSpots';
 import { potChips, sweptBets } from '../game/potChips';
 import { Verification } from '../components/Verification';
+import { FairExplainer } from '../components/FairExplainer';
+import { type ComputerEntry, addComputer, computersAt, removeComputer, startComputers, stopComputers } from '../game/computers';
 import { CardSlot, PlayingCard } from '../components/PlayingCard';
 import { Seat } from '../components/Seat';
 import { PracticeTour, resetTour, tourDone } from '../components/PracticeTour';
@@ -50,6 +54,13 @@ interface Props {
   controller: TableController;
   tableName: string;
   onLeave: () => void;
+  /** This screen shows the table for everyone in the room (a laptop or a TV): no seat, no controls. */
+  display?: boolean;
+  /** Turn this screen into the shared display, or back to playing here. */
+  onDisplay?: (on: boolean) => void;
+  /** Computer players to seat once this browser has made the table and sat down (from the lobby). */
+  addComputers?: number;
+  onComputersAdded?: () => void;
 }
 
 type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -59,6 +70,8 @@ const DECK_GUESS = { x: 38, y: 50 };
 
 /** The table's shape: a stadium (racetrack), wide on a landscape screen, tall on a portrait one. */
 const ASPECT = { landscape: 2.05, portrait: 0.72, short: 1.55 };
+/** In a squarer window a wide table gets rounder, down to this, rather than small. */
+const ROUNDEST = 1.4;
 
 /** Rail and wood, as fractions of the table's height (landscape) or width (portrait). */
 export const RAIL = { landscape: 0.09, portrait: 0.075 };
@@ -108,6 +121,9 @@ function stadiumPoint(t: number, w: number, inset: number) {
   return arc(cx, cy + half, s / r);
 }
 
+/** How far above and below the middle no seat sits on a tall table, by number of seats (else 0.13): what leaves room for the side seats' cards and chips beside the board and the deck. */
+const SKIP: Record<number, number> = { 4: 0.21, 6: 0.18, 8: 0.17 };
+
 /**
  * How far round the rail seat k of n sits (0 = you, bottom centre). Evenly spaced, except that
  * in portrait the board spans almost the whole width, so the stretch of rail level with it is
@@ -118,10 +134,11 @@ function seatT(k: number, n: number, w: number, inset: number, portrait: boolean
   // Mirror the right half of the table from the left, so the layout is symmetric.
   if (k > n / 2) return 1 - seatT(n - k, n, w, inset, portrait);
   const steps = 720;
+  const skip = SKIP[n] ?? 0.13;
   const open: number[] = [0];
   for (let i = 0; i < steps; i++) {
     const q = stadiumPoint((i + 0.5) / steps, w, inset);
-    const levelWithBoard = Math.abs(q.y - 0.5) < 0.13 && Math.abs(q.nx) > 0.9;
+    const levelWithBoard = Math.abs(q.y - 0.5) < skip && Math.abs(q.nx) > 0.9;
     open.push(open[i]! + (levelWithBoard ? 0 : 1));
   }
   // You get half a seat's extra room either side of you: your cards are bigger.
@@ -157,11 +174,34 @@ function betRing(w: number, tx: number, ty: number) {
 }
 
 /**
+ * How the dealer's deck and your button share the rail between two seats, as fractions of the way to the
+ * next seat: with everyone's chips drawn there's less room than without them.
+ */
+interface Share {
+  deck: number;
+  button: number;
+}
+/** The deck's size beside the dealer when it shares the room. */
+const DECK_SCALE = 0.7;
+const SHARE: { chips: Share; bare: Share } = { chips: { deck: 0.455, button: 0.32 }, bare: { deck: 0.56, button: 0.4 } };
+
+/** The nearest point to (x, y) on that racetrack: straight out in front of a player's chips. */
+function nearestOnBetRing(w: number, x: number, y: number) {
+  const margin = 0.07;
+  const top = RAIL.landscape + WOOD + BET_LINE.landscape + margin;
+  const end = RAIL.landscape + WOOD + BET_LINE.landscapeEnds + margin;
+  const r = (1 - 2 * top) / 2;
+  const cx = Math.min(Math.max(x, end + r), Math.max(end + r, w - end - r));
+  const d = Math.hypot(x - cx, y - 0.5) || 1;
+  return { x: cx + ((x - cx) / d) * r, y: 0.5 + ((y - 0.5) / d) * r };
+}
+
+/**
  * Seat everyone on the rail, evenly spaced round the racetrack, with you at the bottom centre.
  * Returns the seat, its bet spot and the dealer button spot, in % of the table, and which side
  * of the table the seat is on.
  */
-function layout(seat: number, hero: number, n: number, portrait: boolean, aspect: number) {
+function layout(seat: number, hero: number, n: number, portrait: boolean, aspect: number, share: Share | null = null) {
   const k = (seat - hero + n) % n;
   const w = aspect;
   // Players sit on the felt just inside the rail, so their plates, chips and the button are all
@@ -203,14 +243,43 @@ function layout(seat: number, hero: number, n: number, portrait: boolean, aspect
   const pile = pileSide(side, x, portrait, Math.abs(p.nx) > 0.8);
   const tx = -p.ny;
   const ty = p.nx; // along the rail
-  let along = 0.09;
+  let along = portrait ? 0.095 : 0.09;
   if (pile === 'right' && tx > 0) along = -along;
   if (pile === 'left' && tx < 0) along = -along;
   if (pile === 'below' && ty > 0) along = -along;
   const inward = portrait ? 0.1 : 0.11;
-  const buttonX = x + toX(p.nx * inward + tx * along);
-  const buttonY = y + (p.ny * inward + ty * along) * 100;
-  return { x, y, betX, betY, buttonX, buttonY, side, level: Math.abs(p.nx) > 0.8 };
+  let buttonX = x + toX(p.nx * inward + tx * along);
+  let buttonY = y + (p.ny * inward + ty * along) * 100;
+
+  // Wide tables: the dealer keeps the deck beside them, in the band between the betting line and
+  // the rail (so it's never among the bets), on the side away from their chips. Your own button
+  // goes there too, between your plate and the deck: in front of you it would be under your cards.
+  let deckX = x;
+  let deckY = y;
+  if (!portrait) {
+    const t = seatT(k, n, w, inset, portrait);
+    const band = RAIL.landscape + WOOD + 0.09;
+    const R = 0.5 - band;
+    const perimeter = 2 * (w - 1) + 2 * Math.PI * R;
+    // Both ways round the rail; take the one away from the chips (for chips below: the upper one).
+    const at = (dist: number) => {
+      const a = stadiumPoint(t + dist / perimeter, w, band);
+      const b = stadiumPoint(t - dist / perimeter, w, band);
+      const pick = pile === 'right' ? (a.x < b.x ? a : b) : pile === 'left' ? (a.x > b.x ? a : b) : a.y < b.y ? a : b;
+      return { x: toX(pick.x), y: pick.y * 100 };
+    };
+    // (Seven or more: between you and your neighbour's chips there's only so much room, so it's shared out.)
+    const apart = perimeter / n;
+    const deck = at(share ? Math.min(0.25, apart * share.deck) : 0.25);
+    deckX = deck.x;
+    deckY = deck.y;
+    if (k === 0) {
+      const button = at(share ? Math.min(0.155, apart * share.button) : 0.155);
+      buttonX = button.x;
+      buttonY = button.y;
+    }
+  }
+  return { x, y, betX, betY, buttonX, buttonY, deckX, deckY, side, level: Math.abs(p.nx) > 0.8 };
 }
 
 /**
@@ -227,6 +296,85 @@ function pileSide(side: Side, x: number, portrait: boolean, level = false): 'lef
   // Top and bottom seats right of centre keep their chips on the side facing the middle.
   if ((side === 'top' || side === 'bottom') && x > 55) return 'left';
   return 'right';
+}
+
+/**
+ * Where everyone's bets go, in % of the table: straight out in front of
+ * the player's chips, moved only as far as it takes to be clear of the cards, plates, chips and board
+ * (see clearSpots). `scale` and `heroScale` are the seats' scales; `chip` the size of players' chips.
+ */
+function betSpots(hero: number, n: number, portrait: boolean, aspect: number, felt: { w: number; h: number }, scale: number, heroScale: number, chip: number, piles: boolean, dealer: number, share: Share | null, wrapW: number) {
+  const fixed: Box[] = [];
+  const wanted: { x: number; y: number; within: Box }[] = [];
+  const edge = (portrait ? RAIL.portrait * felt.w : RAIL.landscape * felt.h) + WOOD * felt.h;
+  // Their own side of the board (seats level with it: either).
+  const within = (y: number): Box => ({
+    l: edge,
+    r: felt.w - edge,
+    t: y > 60 ? felt.h / 2 : edge,
+    b: y < 40 ? felt.h / 2 : felt.h - edge,
+  });
+  const box = (x: number, y: number, l: number, t: number, r: number, b: number, s: number) =>
+    fixed.push({ l: x + l * s, t: y + t * s, r: x + r * s, b: y + b * s });
+  const pileW = chip * 4.7 + 6;
+  const pileH = chip * 3.4;
+  for (let seat = 0; seat < n; seat++) {
+    const pos = layout(seat, hero, n, portrait, aspect);
+    const x = (pos.x / 100) * felt.w;
+    const y = (pos.y / 100) * felt.h;
+    const me = seat === hero;
+    const s = me ? heroScale : scale;
+    // Behind the player is off limits: a bet goes toward the middle.
+    if (pos.side === 'top') box(x, y, -200, -400, 200, 0, s);
+    else if (pos.side === 'bottom') box(x, y, -200, 0, 200, 400, s);
+    else if (pos.side === 'left') box(x, y, -400, -24, 0, 24, s);
+    else box(x, y, 0, -24, 400, 24, s);
+    // The plate, and the cards above it (below it along the top).
+    box(x, y, -76, -24, 76, 24, s);
+    if (me) box(x, y, -57, -100, 57, -20, s);
+    else if (pos.side === 'top') box(x, y, -32, 20, 32, 58, s);
+    else box(x, y, -32, -58, 32, -20, s);
+    // Their chips.
+    const pile = pileSide(pos.side, pos.x, portrait, pos.level);
+    const gap = me && portrait ? 28 : 8;
+    if (!piles && !me) {
+      // Not drawn.
+    } else if (pile === 'right') box(x, y, 64 + gap, -pileH / 2, 64 + gap + pileW, pileH / 2, s);
+    else if (pile === 'left') box(x, y, -64 - gap - pileW, -pileH / 2, -64 - gap, pileH / 2, s);
+    else if (pos.side === 'right') box(x, y, -pileW, 24, 4, 28 + pileH, s);
+    else box(x, y, -4, 24, pileW, 28 + pileH, s);
+    // Straight out in front of the chips.
+    const shift = (pile === 'right' ? 1 : pile === 'left' ? -1 : 0) * (piles || me ? (64 + gap + pileW / 2) * s : 0);
+    if (portrait) wanted.push({ x: (pos.betX / 100) * felt.w + (me ? shift : 0), y: (pos.betY / 100) * felt.h, within: within(pos.y) });
+    else {
+      const ring = nearestOnBetRing(aspect, (x + shift) / felt.h, y / felt.h);
+      wanted.push({ x: ring.x * felt.h, y: ring.y * felt.h, within: within(pos.y) });
+    }
+  }
+  // The board, with the discards on its left (above it when the table is tall) and the pot over it.
+  const cx = felt.w / 2;
+  const cy = felt.h / 2;
+  if (portrait) {
+    const em = clamp(wrapW * 0.044, 11, 18);
+    fixed.push({ l: cx - em * 7.5, r: cx + em * 7.5, t: cy - em * 5, b: cy + em * 2 });
+  }
+  else {
+    const em = clamp(felt.w * 0.0179, 12, 21);
+    fixed.push({ l: cx - em * 11.8, r: cx + em * 8, t: cy - em * 2.1, b: cy + em * 2.1 });
+    fixed.push({ l: cx - 50, r: cx + 50, t: cy - em * 2.1 - 62, b: cy });
+  }
+  // The deck and the button, by the dealer (they move only between hands).
+  if (dealer >= 0) {
+    const d = layout(dealer, hero, n, portrait, aspect, share);
+    const at = (x: number, y: number, w: number, h: number) =>
+      fixed.push({ l: (x / 100) * felt.w - w, r: (x / 100) * felt.w + w, t: (y / 100) * felt.h - h, b: (y / 100) * felt.h + h });
+    at(d.buttonX, d.buttonY, 14 * scale, 14 * scale);
+    const half = clamp(felt.w * 0.0179, 12, 21) * 1.4 * (share ? DECK_SCALE : 1);
+    if (!portrait) at(d.deckX, d.deckY, half, half * 1.4);
+  }
+  const chips = portrait ? 34 : 44;
+  const reach = { l: chips * scale + 3, r: (chips + 66) * scale + 2, t: 17 * scale + 2, b: 13 * scale + 2 };
+  return clearSpots(wanted, reach, fixed).map((p) => ({ x: (p.x / felt.w) * 100, y: (p.y / felt.h) * 100 }));
 }
 
 /** Chips in the air: a few discs that arc from one spot on the felt to another. */
@@ -261,13 +409,54 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 const SPARKS = 14;
 
-export function TableScreen({ controller, tableName, onLeave }: Props) {
+export function TableScreen({ controller, tableName, onLeave: leaveTable, display = false, onDisplay, addComputers = 0, onComputersAdded }: Props) {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const { hero, deadline, turnMs, history, preAction, shuffling } = snap;
   const online = snap.online ?? null;
+
+  // This browser's computer players at this table: started with the page (after a reload they take up
+  // their seats again), stopped when it goes. Leaving the table takes them with you.
+  const tableId = online?.tableId ?? null;
+  const [, setComputerTick] = useState(0);
+  useEffect(() => {
+    if (!tableId) return;
+    startComputers(tableId);
+    return () => stopComputers(tableId);
+  }, [tableId]);
+  const myComputers = tableId ? computersAt(tableId) : [];
+  const seatNames = snap.state.seats.flatMap((p) => (p ? [p.name] : []));
+  const addOneComputer = () => {
+    const free = online?.freeSeats ?? [];
+    if (!tableId || !free.length) return;
+    addComputer(tableId, free[0]!, seatNames);
+    setComputerTick((n) => n + 1);
+  };
+  // From the lobby: once this browser has made the table and sat down, seat the computers asked for.
+  const lobbyComputers = useRef(addComputers);
+  useEffect(() => {
+    if (!tableId || lobbyComputers.current <= 0 || !online?.isHost || !online.seated || online.status !== 'live') return;
+    const free = [...online.freeSeats];
+    const n = Math.min(lobbyComputers.current, free.length);
+    lobbyComputers.current = 0;
+    onComputersAdded?.();
+    const names = [...seatNames];
+    for (let i = 0; i < n; i++) names.push(addComputer(tableId, free[i]!, names).name);
+    setComputerTick((x) => x + 1);
+  });
+  const onLeave = () => {
+    if (tableId) for (const c of computersAt(tableId)) removeComputer(tableId, c.id);
+    leaveTable();
+  };
   // Practice just ended: the last practice hand is cleared off the table until the real game deals.
   const gameStarting = !!online?.gameStarting;
-  const state = useMemo(() => (gameStarting && snap.state.hand ? { ...snap.state, hand: null } : snap.state), [gameStarting, snap.state]);
+  // Once the next hand's shuffle starts, the finished hand comes off the table (its result has been
+  // up a while by then, and it's in the history). It stays off until the next hand is dealt, even if
+  // the shuffle pauses (e.g. catching up).
+  const clearedHand = useRef(0);
+  const last = snap.state.hand;
+  if (shuffling && last?.phase === 'COMPLETE') clearedHand.current = last.number;
+  const cleared = !!last && (gameStarting || (last.phase === 'COMPLETE' && clearedHand.current === last.number));
+  const state = useMemo(() => (cleared ? { ...snap.state, hand: null } : snap.state), [cleared, snap.state]);
   const name = snap.tableName || tableName;
   const settings = useSettings();
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -278,15 +467,28 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const chipSpots = useRef<{ pot: { x: number; y: number } | null; bets: Map<number, { x: number; y: number }> }>({ pot: null, bets: new Map() });
   const [bursts, setBursts] = useState<Burst[]>([]);
   const [announcement, setAnnouncement] = useState('');
-  const portrait = useMediaQuery('(max-aspect-ratio: 1/1)');
   // Phones (either way up): no top bar, just a floating menu button, so the table gets the room.
   const compactUi = useMediaQuery('(max-width: 700px), (max-height: 520px)');
+  // A tall table: on a phone upright, or in a window clearly taller than it's wide. (In a squarish one a
+  // wide table, made rounder, has more room.)
+  const upright = useMediaQuery('(max-aspect-ratio: 1/1)');
+  const tall = useMediaQuery('(max-aspect-ratio: 4/5)');
+  const portrait = compactUi ? upright : tall;
+  // A phone is a controller (your cards and the controls, or the table as a list): the table itself
+  // is on a shared screen. Touch screens whose short side is under 600px; tablets keep the table.
+  // The shared display, only for a screen with no seat here (it would otherwise show its own cards).
+  const showing = display && !online?.seated;
+  const phone = useMediaQuery('(pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 599px)') && !showing;
+  const [phoneView, setPhoneView] = useState<'cards' | 'board' | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   // Practice tables: a short tour, the first time (until skipped or done on this device), once
   // seated (so it doesn't cover the seats of someone just arriving).
   const [tourOpen, setTourOpen] = useState(false);
+  const [fairOpen, setFairOpen] = useState(false);
   const practice = !!online?.practice;
   const seated = !!online?.seated;
+  // Cards once you have a seat (the shared screen shows the table); the list until then, to sit down.
+  const view = phoneView ?? (seated || !online ? 'cards' : 'board');
   useEffect(() => {
     if (practice && seated && online?.status === 'live' && !tourDone()) setTourOpen(true);
     if (!practice) setTourOpen(false);
@@ -304,9 +506,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   }, [snap.showdown]);
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
   const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
-  const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : ASPECT.landscape;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const wrap = useElementSize(wrapRef);
+  const aspect = portrait ? ASPECT.portrait : short ? ASPECT.short : compactUi || !wrap.h ? ASPECT.landscape : clamp(wrap.w / wrap.h, ROUNDEST, ASPECT.landscape);
   // Controls in a column on the right, by choice, on a wide screen (a phone on its side always has them there).
-  const sideControls = settings.controlsSide === 'right' && !portrait && !compactUi;
+  const sideControls = settings.controlsSide === 'right' && !upright && !compactUi;
   const feltRef = useRef<HTMLDivElement>(null);
   const potRef = useRef<HTMLDivElement>(null);
   /**
@@ -320,6 +524,13 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
    * along the sides keep their piles beside or below them and a shifted bet would land on yours.
    */
   const betShift = (seat: number) => (seat === hero || !portrait ? (pileOffsets[seat]?.x ?? 0) : 0);
+  /** Where a seat's bet is drawn, in % of the felt. */
+  const betAt = (seat: number) => {
+    const spot = spots?.[seat];
+    if (spot) return spot;
+    const pos = layout(seat, hero, state.config.maxSeats, portrait, aspect);
+    return { x: pos.betX + (felt.w ? (betShift(seat) / felt.w) * 100 : 0), y: pos.betY };
+  };
   useLayoutEffect(() => {
     const felt = feltRef.current;
     if (!felt) return;
@@ -346,9 +557,36 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
   const felt = useElementSize(feltRef);
   // Seats, bets and the button shrink with the table, so a small table isn't crowded with
   // full-size plates and chips. Your own seat shrinks less: your cards should stay easy to read.
-  // Phones only: the desktop table keeps its full-size seats.
-  const seatScale = felt.w === 0 || !compactUi ? 1 : clamp((portrait ? felt.w / 500 : felt.h / 470) * (state.config.maxSeats >= 7 ? 0.9 : 1), 0.5, 1);
-  const heroScale = Math.min(1, seatScale * 1.18);
+  // On a big screen they're full size unless the seats would be too close together.
+  const seats = state.config.maxSeats;
+  const crowded = seats >= 7;
+  const around = portrait ? felt.h * 2.2 : felt.h * (2 * (aspect - 1) + 2.06);
+  const room = Math.min(around / seats / 310, felt.h / 560, portrait ? felt.w / (seats === 5 ? 640 : 560) : 1);
+  // Many seats in a small window: no room for everyone's chips (the amount is on the plate), so the
+  // plates can stay big enough to read.
+  const piles = compactUi || !felt.w || !crowded || room >= 0.75;
+  const seatScale = !felt.w
+    ? 1
+    : compactUi
+      ? clamp((portrait ? felt.w / 500 : felt.h / 470) * (crowded ? 0.9 : 1), 0.5, 1)
+      : piles
+        ? clamp(room, 0.6, 1)
+        : clamp(room * 1.3, 0.7, 0.9);
+  const heroScale = Math.min(1, seatScale * (compactUi ? 1.18 : 1.1));
+  const seatChip = Math.max(12, Math.min(crowded && !compactUi ? 14 : 18, felt.h * 0.03));
+  const share = !crowded || compactUi ? null : piles ? SHARE.chips : SHARE.bare;
+  const dealerSeat = state.button ?? state.seats.findIndex(Boolean);
+  const spots = useMemo(
+    () => (short || !felt.w ? null : betSpots(hero, seats, portrait, aspect, felt, seatScale, heroScale, portrait ? 12 : seatChip, piles && !(portrait && crowded), dealerSeat, share, wrap.w)),
+    [short, hero, seats, portrait, crowded, aspect, felt, seatScale, heroScale, seatChip, piles, dealerSeat, share, wrap.w],
+  );
+
+  // On a wide table the deck sits in front of the dealer (the button; before the first hand, the
+  // first player seated). On a phone it stays by the board.
+  const dealerSpot = !portrait && dealerSeat >= 0 ? layout(dealerSeat, hero, seats, portrait, aspect, share) : null;
+  const deckSpot = dealerSpot ? { x: dealerSpot.deckX, y: dealerSpot.deckY } : null;
+  // Where board cards and burns travel from the deck, in px (set on the board and the deck).
+  const [deckPaths, setDeckPaths] = useState<{ dx: number; dy: number; bx: number; by: number } | null>(null);
 
   // Hole cards are dealt from the deck: find where it is on the felt.
   useLayoutEffect(() => {
@@ -358,16 +596,31 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
       const r = el?.getBoundingClientRect();
       return r ? { x: ((r.left + r.width / 2 - f.left) / f.width) * 100, y: ((r.top + r.height / 2 - f.top) / f.height) * 100 } : null;
     };
-    const d = centre(deckRef.current);
+    // The deck may be gliding to a new dealer: use where it's going, not where it is.
+    const d = deckSpot ?? centre(deckRef.current);
     const p = centre(pileRef.current);
-    if (d) setDeckAt(d);
-    if (p) setPileAt(p);
-  }, [felt.w, felt.h, portrait]);
+    if (d) setDeckAt((o) => (o.x === d.x && o.y === d.y ? o : d));
+    if (p) setPileAt((o) => (o.x === p.x && o.y === p.y ? o : p));
+    const slot = feltRef.current?.querySelector('.board-print')?.getBoundingClientRect();
+    if (d && p && slot) {
+      const deckX = f.left + (d.x / 100) * f.width;
+      const deckY = f.top + (d.y / 100) * f.height;
+      const next = {
+        dx: Math.round(deckX - (slot.left + slot.width / 2)),
+        dy: Math.round(deckY - (slot.top + slot.height / 2)),
+        bx: Math.round(f.left + (p.x / 100) * f.width - deckX),
+        by: Math.round(f.top + (p.y / 100) * f.height - deckY),
+      };
+      setDeckPaths((o) => (o && o.dx === next.dx && o.dy === next.dy && o.bx === next.bx && o.by === next.by ? o : next));
+    }
+  }, [felt.w, felt.h, portrait, deckSpot?.x, deckSpot?.y]);
 
   const fmt = useMemo(() => makeFmt(settings.amounts), [settings.amounts]);
 
   const hand = state.hand;
   const complete = hand?.phase === 'COMPLETE';
+  // Bets land over the logo from the seats along the bottom: it fades while they're there.
+  const logoCovered = !portrait && !!hand && !complete && hand.players.some((p) => p && p.streetBet > 0 && layout(p.seat, hero, state.config.maxSeats, portrait, aspect).y > 50);
   const result = complete ? hand.result : null;
   const n = state.config.maxSeats;
   const heroPlayer = state.seats[hero];
@@ -505,8 +758,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
       const pot = potNow ?? chipSpots.current.pot ?? centre(potRef.current) ?? { x: 50, y: 40 };
       /** The chips of a seat's bet (drawn now, or where they were last drawn). */
       const betSpot = (seat: number) => {
-        const pos = layout(seat, hero, n, portrait, aspect);
-        return chipSpots.current.bets.get(seat) ?? { x: pos.betX + (betShift(seat) / f.width) * 100, y: pos.betY };
+        return chipSpots.current.bets.get(seat) ?? betAt(seat);
       };
       const out: Flight[] = [];
       const fly = (
@@ -685,6 +937,21 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     return describe(evaluate([...cards, ...hand.board]));
   };
 
+  /** Take an open seat under the name typed in (on the felt, or in a phone's list). */
+  const sitAt = (seat: number) => {
+    const who = savedName();
+    if (!who) {
+      setError('Enter your name first');
+      document.querySelector<HTMLInputElement>('.join-name')?.focus();
+      return;
+    }
+    const err = controller.takeSeat?.(seat, who);
+    if (err) {
+      setError(err);
+      document.querySelector<HTMLInputElement>('.join-name')?.focus();
+    }
+  };
+
   const onAct = (a: Action) => {
     const err = controller.act(a);
     if (err) setError(err);
@@ -751,7 +1018,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         );
       if (claiming)
         return (
-          <Dock caption="Tap your name at the table. The host will be asked to move your seat and chips to this device.">
+          <Dock caption={`Tap your name ${phone ? 'below' : 'at the table'}. The host will be asked to move your seat and chips to this device.`}>
             <button className="btn btn-call" type="button" onClick={() => setClaiming(false)}>
               Cancel
             </button>
@@ -762,14 +1029,30 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           Already playing on another device?
         </button>
       );
+      // A laptop or a TV can be the table everyone looks at, while they play on their phones.
+      const showTable = onDisplay && !phone && (
+        <button className="chip-btn" type="button" onClick={() => onDisplay(true)}>
+          Show the table for phones
+        </button>
+      );
+      // A phone takes the name and the seat in its Board view; the controls only say where the table is.
+      if (phone && o.freeSeats.length)
+        return (
+          <Dock tone="quiet">
+            <DockStatus>The table is on the shared screen · your phone holds your cards</DockStatus>
+            {elsewhere}
+          </Dock>
+        );
       return o.freeSeats.length ? (
-        <Dock caption="Enter your name, then pick an open seat">
+        <Dock caption="Enter your name, then pick an open seat · or show the table here for everyone on phones">
           <JoinName />
+          {showTable}
           {elsewhere}
         </Dock>
       ) : (
         <Dock tone="quiet">
           <DockStatus>The table is full · Watching</DockStatus>
+          {showTable}
           {elsewhere}
         </Dock>
       );
@@ -873,10 +1156,30 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
     (state.nextBlinds ? ` → ${fmt(state.nextBlinds.smallBlind)}/${fmt(state.nextBlinds.bigBlind)} next hand` : '') +
     (hand ? ` · Hand ${handNumberLabel(hand.number, online?.realFrom ?? 0)}` : '');
 
+  // Phones: notices and errors show in the phone view, not over the controls.
+  const phoneMessage = error
+    ? { text: error, error: true, id: `e-${error}` }
+    : online?.ending && !online.ended
+      ? { text: 'The host ended the game · this is the last hand', id: 'ending' }
+      : snap.notice
+        ? { text: snap.notice.notices.map((n) => noticeText(n, fmt)).join(' · '), id: snap.notice.id }
+        : null;
+
+  const deck = (
+    <Deck
+      ref={deckRef}
+      handNumber={hand?.number ?? 0}
+      remaining={52 - dealtCount}
+      shuffling={shuffling}
+      burnKey={burns > 0 ? `${hand!.number}-${board}` : null}
+      burnMs={burnMs()}
+    />
+  );
+
   return (
     <FmtContext.Provider value={fmt}>
       <div
-        className={`table-screen ${compactUi ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
+        className={`table-screen ${showing ? 'table-display' : ''} ${phone ? 'table-phone' : ''} ${compactUi && !phone ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
         onPointerDown={unlockAudio}
       >
         {/* No top bar: the table menu floats over the table's top-right corner. */}
@@ -889,10 +1192,34 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               Practice
             </span>
           )}
+          {phone && seated && (
+            <div className="phone-toggle" role="tablist" aria-label="Show">
+              <button type="button" role="tab" aria-selected={view === 'cards'} className={view === 'cards' ? 'on' : ''} onClick={() => setPhoneView('cards')}>
+                Cards
+              </button>
+              <button type="button" role="tab" aria-selected={view === 'board'} className={view === 'board' ? 'on' : ''} onClick={() => setPhoneView('board')}>
+                Board
+              </button>
+            </div>
+          )}
           <SettingsMenu
             floating
             info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
+            onFair={() => setFairOpen(true)}
+            computers={
+              online?.isHost && tableId && !online.ending && !online.ended
+                ? {
+                    list: myComputers,
+                    add: online.freeSeats.length ? addOneComputer : undefined,
+                    remove: (id) => {
+                      removeComputer(tableId, id);
+                      setComputerTick((n) => n + 1);
+                    },
+                  }
+                : undefined
+            }
             onInvite={online ? () => setInviteOpen(true) : undefined}
+            onPlayHere={showing && onDisplay ? () => onDisplay(false) : undefined}
             sitOut={
               heroPlayer
                 ? { out: heroPlayer.sittingOut, toggle: () => (heroPlayer.sittingOut ? controller.sitIn() : controller.sitOut()) }
@@ -963,6 +1290,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
         </div>
         {inviteOpen && online && <InviteSheet link={online.link} onClose={() => setInviteOpen(false)} />}
         {tourOpen && <PracticeTour onClose={() => setTourOpen(false)} />}
+        {fairOpen && <FairExplainer onClose={() => setFairOpen(false)} />}
 
         {online?.outdated && (
           <div className="halt-banner" role="alert">
@@ -1035,8 +1363,62 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
           </div>
         )}
 
+        {showing && online && online.status === 'live' && online.freeSeats.length > 0 && <TableQr link={online.link} />}
+        {phone ? (
+          <main className="phone-area">
+            {seated && (
+              <header className="phone-head">
+                <div className="phone-head-name">{name || 'Fair Poker'}</div>
+                <div className="phone-head-sub">{practice ? `${blindsLine} · Practice` : blindsLine}</div>
+              </header>
+            )}
+            {view === 'cards' && seated ? (
+              <PhoneCards
+                message={phoneMessage}
+                state={state}
+                hero={hero}
+                deadline={deadline}
+                turnMs={turnMs}
+                headline={headline}
+                handName={handLabel(heroHs, hero)}
+                lastSentence={lastMoveOf(hand, (e) => logSentence(state, e, fmt, online?.realFrom ?? 0))}
+                nightNet={online?.ledger.find((e) => e.me)?.net ?? null}
+              />
+            ) : (
+              <PhoneBoard
+                message={phoneMessage}
+                state={state}
+                hero={hero}
+                deadline={deadline}
+                turnMs={turnMs}
+                headline={headline}
+                openSeats={online && !online.seated && online.status === 'live' && !claiming ? online.freeSeats : []}
+                onSit={sitAt}
+                claimSeats={online && claiming && !online.seated ? online.movableSeats : []}
+                onClaim={(seat) => {
+                  controller.moveSeat?.(seat);
+                  setClaiming(false);
+                }}
+                join={
+                  online && !online.seated && online.status === 'live' && online.freeSeats.length > 0 && !claiming
+                    ? {
+                        title: `Join ${name || 'the table'}`,
+                        sub: `Blinds ${fmt(state.config.smallBlind)}/${fmt(state.config.bigBlind)} · Buy-in ${fmt(state.config.startingStack)}`,
+                        field: (
+                          <>
+                            <div className="phone-section-label">Your name</div>
+                            <JoinName />
+                          </>
+                        ),
+                      }
+                    : null
+                }
+              />
+            )}
+          </main>
+        ) : (
         <main className="table-area">
-          <div className={`felt-wrap ${portrait ? 'portrait' : 'landscape'} ${short ? 'short' : ''} ${(portrait || short) && n >= 7 ? 'crowded' : ''}`}>
+          <div ref={wrapRef} className={`felt-wrap ${compactUi ? '' : 'roomy'} ${piles ? '' : 'no-piles'} ${portrait ? 'portrait' : 'landscape'} ${short ? 'short' : ''} ${(portrait || short) && n >= 7 ? 'crowded' : ''}`}>
             <div
               className="felt"
               ref={feltRef}
@@ -1052,7 +1434,11 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                   '--line-y': `${((portrait ? BET_LINE.portrait : BET_LINE.landscape) * felt.h).toFixed(1)}px`,
                   '--line-x': `${((portrait ? BET_LINE.portrait : BET_LINE.landscapeEnds) * felt.h).toFixed(1)}px`,
                   // Players' chips scale with the table, so stacks stay clear of the line on small screens.
-                  '--seat-chip': `${Math.max(12, Math.min(18, felt.h * 0.03)).toFixed(1)}px`,
+                  '--seat-chip': `${seatChip.toFixed(1)}px`,
+                  // (Phones keep the shapes in the styles.)
+                  ...(compactUi || portrait ? {} : { aspectRatio: `${aspect} / 1`, width: `min(100cqw, ${(aspect * 100).toFixed(2)}cqh)` }),
+                  // Seven or more: a smaller deck beside the dealer.
+                  '--deck-s': share ? DECK_SCALE : 1,
                   '--s': seatScale.toFixed(3),
                   '--s-hero': heroScale.toFixed(3),
                 } as CSSProperties
@@ -1063,8 +1449,12 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               <div className="table-wood" aria-hidden />
               <div className="table-felt" aria-hidden>
                 <div className="table-line" />
-                <div className="table-logo">
-                  Fair <span>♠</span> Poker
+                <div className={`table-logo ${logoCovered ? 'table-logo-covered' : ''}`}>
+                  {/* Drawn, not the ♠ character: its size differs from font to font. */}
+                  <svg className="table-logo-spade" viewBox="0 0 100 120">
+                    <path d="M50 0C50 0 0 38 0 70c0 17 13 28 28 28 9 0 16-4 20-10-1 12-6 23-15 32h34c-9-9-14-20-15-32 4 6 11 10 20 10 15 0 28-11 28-28C100 38 50 0 50 0Z" />
+                  </svg>
+                  Fair Poker
                 </div>
               </div>
 
@@ -1076,15 +1466,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                     </div>
                   )}
                 </div>
-                <div className="board">
-                  <Deck
-                    ref={deckRef}
-                    handNumber={hand?.number ?? 0}
-                    remaining={52 - dealtCount}
-                    shuffling={shuffling}
-                    burnKey={burns > 0 ? `${hand!.number}-${board}` : null}
-                    burnMs={burnMs()}
-                  />
+                <div
+                  className="board"
+                  style={
+                    deckSpot && deckPaths
+                      ? ({ '--deck-dx': `${deckPaths.dx}px`, '--deck-dy': `${deckPaths.dy}px` } as CSSProperties)
+                      : undefined
+                  }
+                >
+                  {!deckSpot && deck}
                   <DiscardPile ref={pileRef} handNumber={hand?.number ?? 0} count={discards} />
                   <ShuffleShow active={shuffling} deckRef={deckRef} pileRef={pileRef} />
                   {Array.from({ length: 5 }, (_, i) => {
@@ -1151,6 +1541,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
 
               {online &&
                 !online.seated &&
+                !showing &&
                 online.status === 'live' &&
                 online.freeSeats.map((seat) => {
                   const pos = layout(seat, hero, n, portrait, aspect);
@@ -1160,19 +1551,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                       type="button"
                       className="seat-open"
                       style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                      onClick={() => {
-                        const who = savedName();
-                        if (!who) {
-                          setError('Enter your name first');
-                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
-                          return;
-                        }
-                        const err = controller.takeSeat?.(seat, who);
-                        if (err) {
-                          setError(err);
-                          document.querySelector<HTMLInputElement>('.join-name')?.focus();
-                        }
-                      }}
+                      onClick={() => sitAt(seat)}
                     >
                       Sit here
                     </button>
@@ -1265,15 +1644,15 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                 !complete &&
                 hand.players.map((hs) => {
                   if (!hs || hs.streetBet <= 0) return null;
-                  const pos = layout(hs.seat, hero, n, portrait, aspect);
+                  const pos = betAt(hs.seat);
                   return (
                     <div
                       className="bet"
                       key={`bet-${hs.seat}`}
                       data-bet={hs.seat}
                       style={{
-                        left: `calc(${pos.betX}% + ${betShift(hs.seat)}px)`,
-                        top: `${pos.betY}%`,
+                        left: `${pos.x}%`,
+                        top: `${pos.y}%`,
                       }}
                     >
                       <ChipStack amount={hs.streetBet} />
@@ -1339,12 +1718,27 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
                 </div>
               ))}
 
+              {/* Wide tables: the deck in front of the dealer, gliding on when the button moves. */}
+              {deckSpot && (
+                <div
+                  className="deck-spot"
+                  style={
+                    {
+                      left: `${deckSpot.x}%`,
+                      top: `${deckSpot.y}%`,
+                      ...(deckPaths ? { '--burn-x': `${deckPaths.bx}px`, '--burn-y': `${deckPaths.by}px` } : {}),
+                    } as CSSProperties
+                  }
+                >
+                  {deck}
+                </div>
+              )}
               {hand && (
                 <div
                   className="dealer-button"
                   style={{
-                    left: `${layout(hand.button, hero, n, portrait, aspect).buttonX}%`,
-                    top: `${layout(hand.button, hero, n, portrait, aspect).buttonY}%`,
+                    left: `${layout(hand.button, hero, n, portrait, aspect, share).buttonX}%`,
+                    top: `${layout(hand.button, hero, n, portrait, aspect, share).buttonY}%`,
                   }}
                   title="Dealer button"
                 >
@@ -1354,6 +1748,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             </div>
           </div>
         </main>
+        )}
 
         {/* Your turn fills the controls; every other state sits in the middle of them. */}
         <footer className={`controls ${legal ? '' : 'controls-centred'} ${hurry && legal ? 'controls-hurry' : ''} ${urgent && legal ? 'controls-urgent' : ''}`}>
@@ -1383,7 +1778,8 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
               </div>
             )
           )}
-          {!(online && onlineDock(online)) && oddsBanner}
+          {/* Phones: the Call button says the price, and there's no room for a line over the cards. */}
+          {!phone && !(online && onlineDock(online)) && oddsBanner}
           {snap.showdown && controller.chooseShowdown && confirmMuck ? (
             // Mucking a hand that can still win gives up the pot: asked once. If time runs out, it's shown.
             <Dock
@@ -1444,6 +1840,7 @@ export function TableScreen({ controller, tableName, onLeave }: Props) {
             onlineDock(online)
           ) : legal ? (
             <ActionBar
+              phone={phone}
               legal={legal}
               pot={hand ? potTotal(hand) : 0}
               bigBlind={state.config.bigBlind}
@@ -1589,6 +1986,8 @@ const DiscardPile = forwardRef<HTMLDivElement, { handNumber: number; count: numb
 });
 
 interface SettingsProps {
+  /** The shared display: become a playing screen again. */
+  onPlayHere?: () => void;
   /** Phones: a round button floating over the table, and the top bar's items in the menu. */
   floating?: boolean;
   info?: { name: string; sub: string };
@@ -1613,6 +2012,10 @@ interface SettingsProps {
   online: boolean;
   onExport?: () => void;
   onVerify?: () => void;
+  /** Opens "How is this fair?". */
+  onFair: () => void;
+  /** Host: the computer players this browser runs here; add one (when a seat is free) or take one off. */
+  computers?: { list: (ComputerEntry & { leaving: boolean })[]; add?: () => void; remove: (id: string) => void };
   heroInHand: boolean;
   onLeave: () => void;
 }
@@ -1697,7 +2100,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   // The controls can move to the right only on a wide screen (a phone on its side already has them there).
   const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
@@ -1758,6 +2161,12 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
           )}
           {(onInvite || sitOut || onHistory) && (
             <>
+              {onPlayHere && (
+                <button className="settings-item settings-item-stack" role="menuitem" type="button" onClick={() => { setOpen(false); onPlayHere(); }}>
+                  <span>Play here instead</span>
+                  <small>Stop showing the table for phones</small>
+                </button>
+              )}
               {onInvite && (
                 <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onInvite(); }}>
                   <span>Invite friends</span>
@@ -1841,9 +2250,27 @@ function SettingsMenu({ floating, info, onInvite, sitOut, autoReady, onHistory, 
             ))}
           </div>
 
+          {computers && (
+            <>
+              <div className="settings-group">Computer players</div>
+              <button className="settings-item settings-item-stack" role="menuitem" type="button" disabled={!computers.add} onClick={() => computers.add?.()}>
+                <span>Add a computer player</span>
+                <small>{computers.add ? 'Plays from this browser, with its own keys' : 'No free seat'}</small>
+              </button>
+              {computers.list.map((c) => (
+                <button key={c.id} className="settings-item settings-item-stack" role="menuitem" type="button" disabled={c.leaving} onClick={() => computers.remove(c.id)}>
+                  <span>Remove {c.name}</span>
+                  {c.leaving && <small>Leaving after this hand</small>}
+                </button>
+              ))}
+            </>
+          )}
+          <div className="settings-group">Fair play</div>
+          <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onFair(); }}>
+            <span>How is this fair?</span>
+          </button>
           {(onExport || onVerify) && (
             <>
-              <div className="settings-group">Session</div>
               {onVerify && (
                 <button className="settings-item" role="menuitem" type="button" onClick={() => { setOpen(false); onVerify(); }}>
                   <span>Verify session</span>
