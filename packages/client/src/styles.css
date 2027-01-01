@@ -848,17 +848,17 @@ input[type='range'] {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.06em;
-  min-width: 0.7em;
+  gap: 0.1em;
+  min-width: 0.95em;
   line-height: 1;
 }
 .card-index-tl {
-  left: 0.26em;
-  top: 0.18em;
+  left: 0.2em;
+  top: 0.2em;
 }
 .card-index-br {
-  right: 0.26em;
-  bottom: 0.18em;
+  right: 0.2em;
+  bottom: 0.2em;
   rotate: 180deg;
 }
 
@@ -867,19 +867,19 @@ input[type='range'] {
      font's fallback outside Safari, has only old-style figures, where 3, 4, 5, 7 and 9 hang below
      the line and 6 and 8 rise above it.) */
   font-family: 'Times New Roman', Times, 'Liberation Serif', 'Noto Serif', serif;
-  font-size: 0.86em;
+  font-size: 1.36em;
   font-weight: 700;
-  line-height: 0.8;
+  line-height: 0.74;
   letter-spacing: -0.07em;
   font-variant-numeric: lining-nums;
   font-feature-settings: 'lnum' 1;
 }
 
 .card-pip {
-  font-size: 1em;
+  font-size: 1.3em;
   /* 1px in toward the middle (mirrored in the rotated bottom corner). */
   translate: 1px 0;
-  line-height: 0.9;
+  line-height: 0.8;
 }
 
 .suit-hearts,
@@ -1391,11 +1391,17 @@ input[type='range'] {
   gap: 4px;
 }
 
-/* Real chips: each is an ellipse (the top face, seen from a low angle) with its edge drawn
-   as a shadow underneath. Stacks build upward 3px per chip. */
+/* Casino chips: clay in the value's colour, with edge spots round the rim and a cream
+   inlay. In a stack each is drawn from a low angle: the wall (::before), with the spots that
+   face you, and the top (::after), a circle squashed to an ellipse. */
+/* Every chip on the table is the same size: players' stacks, bets, the pot and chips on the move.
+   --seat-chip is set by the table; --s is the seats' scale, which the pot isn't inside. */
+.chip-pile,
+.flight {
+  --chip: calc(var(--seat-chip, 18px) * var(--s, 1));
+  --thick: calc(var(--chip) * 0.14);
+}
 .chip-pile {
-  --chip: 26px;
-  --thick: 3.5px;
   display: flex;
   align-items: flex-end;
 }
@@ -1406,68 +1412,194 @@ input[type='range'] {
   height: calc(var(--chip) / 2 + var(--thick) * var(--n));
 }
 .chip {
-  --face: #c0392b;
-  --edge: #8a2219;
-  --spot: rgba(255, 255, 255, 0.9);
+  --face: #c4212a;
+  --spot: #f6f2e8;
+  --turn: 0deg;
+  --top:
+    radial-gradient(circle closest-side, var(--inlay, #f7f1e1) 0 44%, var(--face) 45% 50%, rgba(0, 0, 0, 0.28) 51% 55%, transparent 57%),
+    radial-gradient(circle closest-side, transparent 92%, rgba(0, 0, 0, 0.3) 100%),
+    repeating-conic-gradient(
+      from var(--turn),
+      var(--spot) 0 7deg,
+      var(--face) 8deg 37deg,
+      var(--spot) 38deg 45deg
+    );
   position: absolute;
   /* --dx: each chip sits a hair off-centre, as in a real stack. */
   left: var(--dx, 0px);
   bottom: calc(var(--thick) * (var(--j, 0) + 1));
   width: var(--chip, 26px);
   height: calc(var(--chip, 26px) / 2);
-  border-radius: 50%;
+}
+.chip::before,
+.chip::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  width: 100%;
+}
+.chip::before {
+  top: 0;
+  bottom: calc(var(--thick, 3.5px) * -1);
+  border-radius: 50% / calc(var(--chip, 26px) / 4);
   background:
-    radial-gradient(ellipse at 50% 45%, rgba(255, 255, 255, 0.18) 0 28%, transparent 30%),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0.08) 28%, rgba(255, 255, 255, 0.12) 42%, rgba(0, 0, 0, 0.08) 60%, rgba(0, 0, 0, 0.55)),
+    linear-gradient(90deg, var(--wall)),
     var(--face);
-  border: 2px dashed var(--spot);
+  /* The line between one chip and the next. */
+  box-shadow: inset 0 -0.7px 0 rgba(0, 0, 0, 0.5);
+}
+.chip::after {
+  top: calc(var(--chip, 26px) / -4);
+  height: var(--chip, 26px);
+  border-radius: 50%;
+  transform: scaleY(0.5);
+  background: var(--top);
+}
+/* Only the top of a stack shows its face. */
+.chip-column .chip:not(:last-child)::after {
+  display: none;
+}
+.chip-column .chip:first-child::before {
   box-shadow:
-    0 var(--thick, 3.5px) 0 var(--edge),
-    0 calc(var(--thick, 3.5px) + 0.5px) 0 rgba(0, 0, 0, 0.35);
+    inset 0 -0.7px 0 rgba(0, 0, 0, 0.5),
+    0 1px 3px rgba(0, 0, 0, 0.6);
 }
-.chip-column .chip:first-child {
+/* How far round each chip is turned, so the spots in a stack don't line up: the spots on the part
+   of the wall that faces you (x = 50% + 50% · sin of their angle). */
+.chip-turn-0 {
+  --turn: 4deg;
+  --wall:
+    transparent 0.0%, var(--spot) 0.0% 0.1%, transparent 0.1%,
+    transparent 8.5%, var(--spot) 8.5% 16.5%, transparent 16.5%,
+    transparent 40.5%, var(--spot) 40.5% 52.6%, transparent 52.6%,
+    transparent 78.0%, var(--spot) 78.0% 87.2%, transparent 87.2%,
+    transparent 99.1%, var(--spot) 99.1% 100.0%, transparent 100.0%;
+}
+.chip-turn-1 {
+  --turn: 16deg;
+  --wall:
+    transparent 3.6%, var(--spot) 3.6% 9.5%, transparent 9.5%,
+    transparent 30.5%, var(--spot) 30.5% 42.2%, transparent 42.2%,
+    transparent 68.7%, var(--spot) 68.7% 79.4%, transparent 79.4%,
+    transparent 96.0%, var(--spot) 96.0% 99.4%, transparent 99.4%;
+}
+.chip-turn-2 {
+  --turn: 27deg;
+  --wall:
+    transparent 0.9%, var(--spot) 0.9% 4.7%, transparent 4.7%,
+    transparent 22.0%, var(--spot) 22.0% 32.9%, transparent 32.9%,
+    transparent 59.5%, var(--spot) 59.5% 71.1%, transparent 71.1%,
+    transparent 91.5%, var(--spot) 91.5% 97.0%, transparent 97.0%;
+}
+.chip-turn-3 {
+  --turn: 38deg;
+  --wall:
+    transparent 0.0%, var(--spot) 0.0% 1.5%, transparent 1.5%,
+    transparent 14.6%, var(--spot) 14.6% 24.2%, transparent 24.2%,
+    transparent 50.0%, var(--spot) 50.0% 62.1%, transparent 62.1%,
+    transparent 85.4%, var(--spot) 85.4% 92.9%, transparent 92.9%;
+}
+/* Seen from straight above (the bet sizes), with a spade on the inlay. */
+.chip-flat {
+  position: static;
+  display: grid;
+  place-items: center;
+  height: var(--chip, 26px);
+  border-radius: 50%;
+  background: var(--top);
   box-shadow:
-    0 var(--thick, 3.5px) 0 var(--edge),
-    0 calc(var(--thick, 3.5px) + 1px) 3px rgba(0, 0, 0, 0.55);
+    0 1px 3px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
-.portrait .chip-pile {
-  --chip: 20px;
-  --thick: 2.8px;
+.chip-flat::before {
+  display: none;
 }
-/* Cents */
-.chip-v5 {
-  --face: #e58fb6;
-  --edge: #a85c80;
+.chip-flat::after {
+  content: '♠\FE0E';
+  position: static;
+  width: auto;
+  height: auto;
+  transform: none;
+  background: none;
+  color: var(--ink, var(--face));
+  font-size: calc(var(--chip, 26px) * 0.36);
+  line-height: 1;
 }
-.chip-v10 {
-  --face: #e0b52c;
-  --edge: #9b7a14;
-  --spot: #7a2430;
+.bet .chip-pile,
+.seat-chips {
+  --chip: var(--seat-chip, 18px);
 }
-.chip-v25 {
-  --face: #d9772a;
-  --edge: #94501a;
+/* Your seat is scaled a little more than the others. */
+.seat-hero .seat-chips {
+  --chip: calc(var(--seat-chip, 18px) * var(--s, 1) / var(--s-hero, 1));
 }
-/* Dollars */
+/* Dollars, in Las Vegas casinos' usual colours: $1 white, $5 red, $10 blue, $25 green, $100 black. */
 .chip-v100 {
-  --face: #ece8de;
-  --edge: #b4ad9d;
-  --spot: #2c6fbb;
+  --face: #f1eee6;
+  --spot: #2160b4;
+  --inlay: #fffdf6;
+  --ink: #2160b4;
 }
 .chip-v500 {
-  --face: #c0392b;
-  --edge: #84231a;
+  --face: #c4212a;
 }
 .chip-v1000 {
-  --face: #2c6fbb;
-  --edge: #1b4a80;
+  --face: #1d5cb3;
 }
 .chip-v2500 {
-  --face: #1e8449;
-  --edge: #125630;
+  --face: #0d7d43;
 }
 .chip-v10000 {
-  --face: #26282d;
-  --edge: #0b0c0e;
+  --face: #1c1e22;
+}
+/* Cents have no usual colours: ones that can't be taken for a dollar chip. */
+.chip-v5 {
+  --face: #ee7fb2;
+}
+.chip-v10 {
+  --face: #f3c62b;
+  --spot: #6b4a12;
+  --ink: #8a6213;
+}
+.chip-v25 {
+  --face: #f07f1e;
+}
+
+/* Your pointer over a stack: what a chip is worth and what the stack adds up to. (The space round
+   a player's stacks lets clicks through to the table.) */
+.seat-chips .chip-column {
+  pointer-events: auto;
+}
+.flight .chip-column {
+  pointer-events: none;
+}
+/* The middle of the table is laid over the bets: only the board and the pot take the pointer. */
+.table-center {
+  pointer-events: none;
+}
+.table-center .board,
+.table-center .pot {
+  pointer-events: auto;
+}
+.chip-tip {
+  position: fixed;
+  z-index: 60;
+  transform: translate(-50%, calc(-100% - 8px));
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #121b17;
+  border: 1px solid var(--line-2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chip-tip b {
+  margin-left: 6px;
+  color: var(--gold-2);
 }
 
 .chip-amount {
@@ -1546,8 +1678,8 @@ input[type='range'] {
 /* Each chip travels in a straight line (outer) while rising and falling (inner), so it arcs. */
 .flight-chip {
   position: absolute;
-  left: -13px;
-  top: -10px;
+  left: calc(var(--chip) * -0.5);
+  top: calc(var(--chip) * -0.38);
   opacity: 0;
   animation: fly-line var(--dur, 500ms) cubic-bezier(0.45, 0, 0.25, 1) both;
 }
@@ -1591,17 +1723,11 @@ input[type='range'] {
 
 /* A player's own chips, on the felt beside their name plate, on the side facing the middle. */
 .seat-chips {
-  --chip: var(--seat-chip, 18px);
-  --thick: calc(var(--chip) * 0.14);
   position: absolute;
   left: calc(100% + 8px);
   bottom: 2px;
   pointer-events: none;
   transform-origin: 50% 100%;
-}
-.portrait .seat-chips {
-  --chip: 12px;
-  --thick: 1.6px;
 }
 /* Phones: the racetrack's ends curve in tightly, so piles tuck in close to their plates. */
 .portrait .seat-pile-right .seat-chips {
@@ -1816,15 +1942,8 @@ input[type='range'] {
   gap: 6px;
 }
 .preset-chip-disc {
-  --chip: 16px;
-  --thick: 2px;
-  position: relative;
-  width: 16px;
-  height: 12px;
+  --chip: 20px;
   flex: none;
-}
-.preset-chip-disc .chip {
-  bottom: 2px;
 }
 /* A chip that's in the bet: highlighted, with how many of it. */
 .preset-chip-on {
@@ -3272,11 +3391,6 @@ input[type='range'] {
 .roomy.portrait .seat-hero.seat-pile-right .seat-chips {
   left: calc(100% + 28px);
 }
-/* Seven or more seats on a phone: your neighbours sit close, so your pile is smaller too. */
-.table-compact .crowded .seat-hero .seat-chips {
-  --chip: 10px;
-  --thick: 1.4px;
-}
 /* Seven or more seats on a phone on its side: no room between you and your neighbours for a pile;
    your amount is on your plate, as everyone else's is. */
 .short.crowded .seat-hero .seat-chips {
@@ -4244,27 +4358,10 @@ li.go-me {
   flex-direction: column;
   gap: 14px;
 }
-/* The table's name and blinds, left of the Cards/Board switch and the menu (they float top right). */
+/* Room for the Cards/Board switch and the menu (they float top right). */
 .phone-head {
-  min-height: 44px;
-  padding-right: 190px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-.phone-head-name {
-  font-size: 15px;
-  font-weight: 650;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.phone-head-sub {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: none;
+  height: 44px;
 }
 .table-phone .table-fab {
   top: calc(12px + env(safe-area-inset-top));
@@ -4570,6 +4667,9 @@ li.go-me {
   background: rgba(255, 255, 255, 0.22);
 }
 .raise-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 15px;
   color: var(--muted);
 }
@@ -4586,6 +4686,20 @@ li.go-me {
 .raise-sheet .preset {
   min-height: 48px;
   flex: 1;
+}
+/* Chips: big enough to look like one, above its value. */
+.raise-sheet .preset-chip {
+  flex-direction: column;
+  gap: 4px;
+  min-height: 64px;
+}
+.raise-sheet .preset-chip-disc {
+  --chip: 32px;
+}
+.raise-sheet .preset-switch {
+  flex: none;
+  min-height: 44px;
+  padding-inline: 1em;
 }
 .raise-sheet .nudge {
   width: 48px;
@@ -4606,6 +4720,25 @@ li.go-me {
   background: none;
   color: var(--muted);
   font-size: 15px;
+}
+/* A phone on its side: the amount sits level with the heading, so the whole sheet fits. */
+@media (max-height: 430px) {
+  .raise-sheet {
+    gap: 8px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+  .raise-sheet-grip {
+    display: none;
+  }
+  .raise-sheet-amount {
+    font-size: 34px;
+    line-height: 44px;
+    margin-top: -52px;
+    pointer-events: none;
+  }
+  .raise-sheet-go {
+    min-height: 48px;
+  }
 }
 
 /* Board: the table as a list. */

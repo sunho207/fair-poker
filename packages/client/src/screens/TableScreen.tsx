@@ -25,6 +25,7 @@ import {
 } from '@fairpoker/core';
 import { ActionBar, Dock, DockStatus, PreActions } from '../components/ActionBar';
 import { Chip, ChipPile, ChipStack, breakdown } from '../components/Chips';
+import { ChipTip } from '../components/ChipTip';
 import { HandLog, resultLines } from '../components/HandLog';
 import { Invite, InviteSheet, TableQr } from '../components/Invite';
 import { PhoneBoard, PhoneCards, lastMoveOf } from '../components/PhoneViews';
@@ -372,7 +373,8 @@ function betSpots(hero: number, n: number, portrait: boolean, aspect: number, fe
     const half = clamp(felt.w * 0.0179, 12, 21) * 1.4 * (share ? DECK_SCALE : 1);
     if (!portrait) at(d.deckX, d.deckY, half, half * 1.4);
   }
-  const chips = portrait ? 34 : 44;
+  // Half the width of a bet of six stacks.
+  const chips = chip * 3 + 10;
   const reach = { l: chips * scale + 3, r: (chips + 66) * scale + 2, t: 17 * scale + 2, b: 13 * scale + 2 };
   return clearSpots(wanted, reach, fixed).map((p) => ({ x: (p.x / felt.w) * 100, y: (p.y / felt.h) * 100 }));
 }
@@ -480,6 +482,8 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
   const showing = display && !online?.seated;
   const phone = useMediaQuery('(pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 599px)') && !showing;
   const [phoneView, setPhoneView] = useState<'cards' | 'board' | null>(null);
+  // Phones: the hand whose cards you've turned up (kept while you look at the Board).
+  const [revealedHand, setRevealedHand] = useState<number | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   // Practice tables: a short tour, the first time (until skipped or done on this device), once
   // seated (so it doesn't cover the seats of someone just arriving).
@@ -573,11 +577,12 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
         ? clamp(room, 0.6, 1)
         : clamp(room * 1.3, 0.7, 0.9);
   const heroScale = Math.min(1, seatScale * (compactUi ? 1.18 : 1.1));
-  const seatChip = Math.max(12, Math.min(crowded && !compactUi ? 14 : 18, felt.h * 0.03));
+  // The size of every chip on the table (before the seats' scale).
+  const seatChip = portrait ? (crowded && compactUi ? 10 : 12) : Math.max(12, Math.min(crowded && !compactUi ? 14 : 18, felt.h * 0.03));
   const share = !crowded || compactUi ? null : piles ? SHARE.chips : SHARE.bare;
   const dealerSeat = state.button ?? state.seats.findIndex(Boolean);
   const spots = useMemo(
-    () => (short || !felt.w ? null : betSpots(hero, seats, portrait, aspect, felt, seatScale, heroScale, portrait ? 12 : seatChip, piles && !(portrait && crowded), dealerSeat, share, wrap.w)),
+    () => (short || !felt.w ? null : betSpots(hero, seats, portrait, aspect, felt, seatScale, heroScale, seatChip, piles && !(portrait && crowded), dealerSeat, share, wrap.w)),
     [short, hero, seats, portrait, crowded, aspect, felt, seatScale, heroScale, seatChip, piles, dealerSeat, share, wrap.w],
   );
 
@@ -1182,6 +1187,7 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
         className={`table-screen ${showing ? 'table-display' : ''} ${phone ? 'table-phone' : ''} ${compactUi && !phone ? 'table-compact' : ''} ${sideControls ? 'controls-side' : ''} ${heroTurn ? 'hero-turn' : ''} ${hand?.runout && !complete ? 'table-runout' : ''}`}
         onPointerDown={unlockAudio}
       >
+        {!phone && <ChipTip />}
         {/* No top bar: the table menu floats over the table's top-right corner. */}
         <div className="table-fab">
           {online && online.status === 'reconnecting' && (
@@ -1366,12 +1372,8 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
         {showing && online && online.status === 'live' && online.freeSeats.length > 0 && <TableQr link={online.link} />}
         {phone ? (
           <main className="phone-area">
-            {seated && (
-              <header className="phone-head">
-                <div className="phone-head-name">{name || 'Fair Poker'}</div>
-                <div className="phone-head-sub">{practice ? `${blindsLine} · Practice` : blindsLine}</div>
-              </header>
-            )}
+            {/* Room for the switch and the menu. The table's name and blinds are in the menu. */}
+            {seated && <div className="phone-head" aria-hidden />}
             {view === 'cards' && seated ? (
               <PhoneCards
                 message={phoneMessage}
@@ -1383,6 +1385,8 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
                 handName={handLabel(heroHs, hero)}
                 lastSentence={lastMoveOf(hand, (e) => logSentence(state, e, fmt, online?.realFrom ?? 0))}
                 nightNet={online?.ledger.find((e) => e.me)?.net ?? null}
+                revealed={!!hand && revealedHand === hand.number}
+                onReveal={(up) => setRevealedHand(up && hand ? hand.number : null)}
               />
             ) : (
               <PhoneBoard
@@ -1686,7 +1690,7 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
                       <span
                         key={j}
                         className="flight-chip"
-                        style={{ animationDelay: `${f.delay}ms`, marginLeft: `${((j % 3) - 1) * 22}px`, marginTop: `${-Math.floor(j / 3) * 4}px` }}
+                        style={{ animationDelay: `${f.delay}ms`, marginLeft: `calc(var(--chip) * ${((j % 3) - 1) * 1.15})`, marginTop: `calc(var(--thick) * ${-Math.floor(j / 3)})` }}
                       >
                         <Chip value={v} />
                       </span>

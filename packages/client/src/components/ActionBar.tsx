@@ -408,7 +408,7 @@ export function ActionBar({ legal, pot, bigBlind, onAct, phone = false }: Props)
                       disabled={to + d > maxTo && n === 0}
                     >
                       <span className="preset-chip-disc">
-                        <Chip value={d} />
+                        <Chip value={d} flat />
                       </span>
                       {fmt(d)}
                     </button>
@@ -438,7 +438,8 @@ export function ActionBar({ legal, pot, bigBlind, onAct, phone = false }: Props)
                 All-in
               </button>
             )}
-            <SizingSwitch value={sizing} />
+            {/* On a phone the switch is at the top right of the sheet. */}
+            {!phone && <SizingSwitch value={sizing} />}
           </div>
   );
 
@@ -487,7 +488,10 @@ export function ActionBar({ legal, pot, bigBlind, onAct, phone = false }: Props)
             <div className="raise-sheet-wrap" onPointerDown={(e) => e.target === e.currentTarget && setSheet(false)}>
               <section className="raise-sheet" role="dialog" aria-label={legal.isBet ? 'Bet' : 'Raise'}>
                 <div className="raise-sheet-grip" aria-hidden />
-                <div className="raise-sheet-head">{legal.isBet ? 'Bet' : 'Raise to'}</div>
+                <div className="raise-sheet-head">
+                  {legal.isBet ? 'Bet' : 'Raise to'}
+                  <SizingSwitch value={sizing} />
+                </div>
                 <div className="raise-sheet-amount">{fmt(to)}</div>
                 {presetRow}
                 <div className="slider-row">

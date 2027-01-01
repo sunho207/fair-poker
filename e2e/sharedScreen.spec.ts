@@ -58,6 +58,14 @@ test('a laptop shows the table for two phones: QR to join, Cards and Board on th
   // Each phone sees its own two cards and the numbers it acts on; the shared screen shows nobody's.
   for (const p of [a.page, b.page]) await expect(p.locator('.phone-hole .card:not(.card-slot)')).toHaveCount(2, { timeout: 60_000 });
   await expect(a.page.locator('.phone-figures')).toContainText('Your stack');
+  // Your cards start face down; a tap turns them up, and they stay up after a look at the Board.
+  for (const p of [a.page, b.page]) await expect(p.locator('.phone-hole .card-down')).toHaveCount(2);
+  await a.page.getByRole('button', { name: 'Show your cards' }).click();
+  await expect(a.page.locator('.phone-hole .card-down')).toHaveCount(0);
+  await a.page.getByRole('tab', { name: 'Board' }).click();
+  await a.page.getByRole('tab', { name: 'Cards' }).click();
+  await expect(a.page.locator('.phone-hole .card:not(.card-down)')).toHaveCount(2);
+  await expect(b.page.locator('.phone-hole .card-down')).toHaveCount(2);
   await expect(tv.locator('.seat .card:not(.card-down)')).toHaveCount(0);
   await expect(tv.locator('.controls .btn')).toHaveCount(0);
 
@@ -84,6 +92,21 @@ test('a laptop shows the table for two phones: QR to join, Cards and Board on th
   const raise = turn.getByRole('button', { name: /^(Raise|Bet)$/ });
   await raise.click();
   await expect(turn.getByRole('dialog')).toContainText(/Raise to|Bet/);
+  // The shortcut styles open from the sheet's top right, all of them on the screen.
+  const sheet = (await turn.locator('.raise-sheet').boundingBox())!;
+  const pick = turn.getByRole('button', { name: /^Shortcut style/ });
+  const at = (await pick.boundingBox())!;
+  expect(at.x).toBeGreaterThan(sheet.width / 2);
+  expect(at.y - sheet.y).toBeLessThan(60);
+  await pick.click();
+  const menu = (await turn.locator('.sizing-menu').boundingBox())!;
+  const screen = turn.viewportSize()!;
+  expect(menu.x).toBeGreaterThanOrEqual(0);
+  expect(menu.y).toBeGreaterThanOrEqual(0);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(screen.width);
+  expect(menu.y + menu.height).toBeLessThanOrEqual(screen.height);
+  await turn.getByRole('menuitemradio', { name: /^Chips/ }).click();
+  await expect(pick).toContainText('Chips');
   await turn.getByRole('button', { name: 'Cancel' }).click();
   await expect(turn.getByRole('dialog')).toHaveCount(0);
   const before = await ps(a.page);

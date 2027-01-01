@@ -90,9 +90,12 @@ function stacks(chips: number[], r?: () => number, compact = false): { value: nu
   return out.reverse();
 }
 
-/** A single chip seen from a low angle. */
-export function Chip({ value, style }: { value: number; style?: CSSProperties }) {
-  return <span className={`chip chip-v${value}`} style={style} />;
+/** How many ways round a chip can be drawn (.chip-turn-*). */
+const TURNS = 4;
+
+/** A single chip, seen from a low angle or (flat) from straight above. `turn`: how far round it is. */
+export function Chip({ value, turn = 0, flat = false, style }: { value: number; turn?: number; flat?: boolean; style?: CSSProperties }) {
+  return <span className={`chip chip-v${value} chip-turn-${turn % TURNS} ${flat ? 'chip-flat' : ''}`} style={style} />;
 }
 
 interface PileProps {
@@ -125,9 +128,9 @@ export function ChipPile({ amount, chips, seed, compact = false, className = '' 
           marginBottom: loose ? `${r() * 3}px` : undefined,
         } as CSSProperties;
         return (
-          <div key={i} className="chip-column" style={style}>
+          <div key={i} className="chip-column" data-value={s.value} data-count={s.count} style={style}>
             {Array.from({ length: s.count }, (_, j) => (
-              <Chip key={j} value={s.value} style={{ '--j': j, '--dx': `${(r() - 0.5) * (loose ? 0.9 : 0.6)}px` } as CSSProperties} />
+              <Chip key={j} value={s.value} turn={(j * 7 + i * 3 + (j >> 2)) % TURNS} style={{ '--j': j, '--dx': `${(r() - 0.5) * (loose ? 0.9 : 0.6)}px` } as CSSProperties} />
             ))}
           </div>
         );
@@ -178,6 +181,8 @@ function RowsPile({
         <div
           key={`${k}-${i}`}
           className="chip-column"
+          data-value={c.value}
+          data-count={c.count}
           style={
             {
               '--n': c.count,
@@ -189,7 +194,7 @@ function RowsPile({
           }
         >
           {Array.from({ length: c.count }, (_, j) => (
-            <Chip key={j} value={c.value} style={{ '--j': j, '--dx': `${((r() - 0.5) * 0.9).toFixed(2)}px` } as CSSProperties} />
+            <Chip key={j} value={c.value} turn={(j * 7 + i * 3 + k + (j >> 2)) % TURNS} style={{ '--j': j, '--dx': `${((r() - 0.5) * 0.9).toFixed(2)}px` } as CSSProperties} />
           ))}
         </div>
       ))}
@@ -204,7 +209,7 @@ export function ChipStack({ amount, chips, variant = 'bet' }: { amount: number; 
   const shown = useAnimatedNumber(amount, 420);
   if (amount <= 0) return null;
   return (
-    <div className={`chipstack chipstack-${variant}`} title={fmt(amount)}>
+    <div className={`chipstack chipstack-${variant}`}>
       <ChipPile amount={amount} chips={chips} />
       <span className="chip-amount">{fmt(shown)}</span>
     </div>
