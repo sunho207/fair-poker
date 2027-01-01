@@ -80,6 +80,39 @@ test('bets and chips keep clear of cards and each other in squarish and tall win
   await expect(page.locator('.table-logo')).toHaveCSS('opacity', '0');
 });
 
+test('every chip on the table is the same size', async ({ page }) => {
+  test.setTimeout(120_000);
+  await tableWithComputer(page);
+  for (const [width, height] of [[1440, 900], [1000, 1000], [820, 1100]] as const) {
+    await page.setViewportSize({ width, height });
+    await fill(page, 6, 0);
+    const widths = (sel: string) => page.locator(`${sel} .chip-column`).evaluateAll((els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().width * 10) / 10))]);
+    const size = Math.max(...(await widths('.seat:not(.seat-hero) .seat-chips')));
+    expect(size).toBeGreaterThan(5);
+    for (const where of ['.seat-chips', '.bet'])
+      await expect.poll(async () => Math.max(...(await widths(where)).map((w) => Math.abs(w - size))), { message: `${where} at ${width}x${height}` }).toBeLessThan(0.5);
+  }
+});
+
+test("pointing at a stack shows a chip's value and the stack's total", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await tableWithComputer(page);
+  await fill(page, 6, 0);
+  const money = (c: number) => (c < 100 ? `${c}¢` : `$${(c / 100).toFixed(c % 100 ? 2 : 0)}`);
+  // A player's own chips, then every bet (the middle of the table is laid over some of them).
+  const bets = page.locator('.bet .chip-column');
+  await expect(bets.first()).toBeVisible();
+  for (const stack of [page.locator('.seat-hero .seat-chips .chip-column').last(), ...(await bets.all())]) {
+    const value = Number(await stack.getAttribute('data-value'));
+    const count = Number(await stack.getAttribute('data-count'));
+    await stack.hover();
+    await expect(page.locator('.chip-tip')).toHaveText(`${count} × ${money(value)} ${money(value * count)}`);
+    await page.mouse.move(2, 2);
+    await expect(page.locator('.chip-tip')).toHaveCount(0);
+  }
+});
+
 test('no key plays your hand while "How is this fair?" is open', async ({ page }) => {
   test.setTimeout(120_000);
   await tableWithComputer(page);

@@ -15,7 +15,7 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'Your cards',
-    body: 'Only you can see your two cards: they open on your device alone. On a phone they fill the Cards view; Board shows the table as a list, for when the shared screen is out of sight.',
+    body: 'Only you can see your two cards: they open on your device alone. On a phone they start face down in the Cards view, and a tap shows them; Board shows the table as a list, for when the shared screen is out of sight.',
   },
   {
     title: 'Your turn',

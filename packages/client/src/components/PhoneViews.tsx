@@ -97,12 +97,14 @@ interface CardsProps extends CommonProps {
   lastSentence: string | null;
   /** Your net for the night so far (online tables), or null. */
   nightNet: number | null;
+  /** You've turned this hand's cards up. Every hand starts face down, so nobody beside you sees them. */
+  revealed: boolean;
+  onReveal: (up: boolean) => void;
 }
 
 /** Your cards and everything you need to decide, without the board itself. */
-export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, lastSentence, nightNet, message }: CardsProps) {
+export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, lastSentence, nightNet, message, revealed, onReveal }: CardsProps) {
   const fmt = useFmt();
-  const [hidden, setHidden] = useState(false);
   const hand = state.hand;
   const me = state.seats[hero];
   const hs: HandSeat | null = hand?.players[hero] ?? null;
@@ -111,6 +113,9 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
   const toAct = live && hand.phase === 'BET' && hand.toAct !== null ? hand.toAct : null;
   const yourTurn = toAct === hero;
   const cards = hs?.shown ?? hs?.hole ?? null;
+  // Cards shown to the whole table are face up here too.
+  const open = !!hs?.shown;
+  const hidden = !open && !revealed;
   const net = over && hand.result ? (hand.result.net[hero] ?? null) : null;
   const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmt(Math.abs(n))}`;
 
@@ -144,9 +149,9 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
         <button
           type="button"
           className={`phone-hole ${hs?.folded ? 'phone-hole-folded' : ''}`}
-          onClick={() => setHidden((h) => !h)}
+          onClick={() => onReveal(hidden)}
           aria-label={hidden ? 'Show your cards' : 'Hide your cards'}
-          disabled={!cards}
+          disabled={!cards || open}
         >
           {cards && cards.length === 2 ? (
             cards.map((c, i) => <PlayingCard key={`${hand?.number}-${i}`} card={hidden ? null : c} size="lg" index={i} className={`phone-card phone-card-${i}`} />)
@@ -170,7 +175,7 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
             {message.text}
           </div>
         ) : (
-          cards && <div className="phone-hint">{hidden ? 'Tap to show your cards' : 'Tap your cards to hide them'}</div>
+          cards && !open && <div className="phone-hint">{hidden ? 'Tap to show your cards' : 'Tap your cards to hide them'}</div>
         )}
       </div>
       <div className="phone-figures">
