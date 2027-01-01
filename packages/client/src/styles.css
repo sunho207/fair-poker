@@ -506,6 +506,39 @@ input[type='range'] {
   width: min(100cqw, 72cqh);
 }
 
+.table-area {
+  position: relative;
+}
+/* Opens the explainer: quiet, in the corner the table's curve leaves free. */
+.fair-link {
+  position: absolute;
+  right: calc(8px + env(safe-area-inset-right));
+  bottom: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.fair-link svg {
+  width: 14px;
+  height: 14px;
+}
+.fair-link:hover,
+.fair-link:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* ---- A Vegas table: padded leather rail, wooden racetrack, felt -------------------- */
 
 .table-rail,
@@ -575,7 +608,7 @@ input[type='range'] {
   mix-blend-mode: soft-light;
   filter: blur(0.4px);
 }
-/* The table's logo, printed on the felt under the board. */
+/* The table's logo, printed on the felt under the board. Chips and cards lie on top of it. */
 .table-logo {
   position: absolute;
   left: 50%;
@@ -591,11 +624,6 @@ input[type='range'] {
   text-transform: uppercase;
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.07);
-  transition: opacity 0.3s ease;
-}
-/* Bets are on it: only the felt behind them. */
-.table-logo-covered {
-  opacity: 0;
 }
 /* As tall as the capitals, standing on the same line. */
 .table-logo-spade {
@@ -605,10 +633,6 @@ input[type='range'] {
   vertical-align: baseline;
   margin-right: 0.9em;
   fill: rgba(233, 196, 106, 0.16);
-}
-/* On a phone the deck and discards sit under the board, where the logo would go. */
-.portrait .table-logo {
-  display: none;
 }
 /* On a phone the seats sit too close to the rail for a line between their stacks and bets. */
 .portrait .table-line {
@@ -849,15 +873,15 @@ input[type='range'] {
   flex-direction: column;
   align-items: center;
   gap: 0.1em;
-  min-width: 0.95em;
+  min-width: 0.82em;
   line-height: 1;
 }
 .card-index-tl {
-  left: 0.2em;
+  left: 0.22em;
   top: 0.2em;
 }
 .card-index-br {
-  right: 0.2em;
+  right: 0.22em;
   bottom: 0.2em;
   rotate: 180deg;
 }
@@ -867,16 +891,16 @@ input[type='range'] {
      font's fallback outside Safari, has only old-style figures, where 3, 4, 5, 7 and 9 hang below
      the line and 6 and 8 rise above it.) */
   font-family: 'Times New Roman', Times, 'Liberation Serif', 'Noto Serif', serif;
-  font-size: 1.36em;
+  font-size: 1.14em;
   font-weight: 700;
-  line-height: 0.74;
+  line-height: 0.76;
   letter-spacing: -0.07em;
   font-variant-numeric: lining-nums;
   font-feature-settings: 'lnum' 1;
 }
 
 .card-pip {
-  font-size: 1.3em;
+  font-size: 1.12em;
   /* 1px in toward the middle (mirrored in the rotated bottom corner). */
   translate: 1px 0;
   line-height: 0.8;
@@ -4478,11 +4502,20 @@ li.go-me {
 }
 .phone-hand {
   flex: 1;
+  /* The cards are sized by the room here; never less than the smallest cards need. */
+  container-type: size;
+  min-height: 150px;
+  position: relative;
+  /* Under the cards: a line, and after the hand what you won or lost. */
+  --under: 42px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+.phone-hand-over {
+  --under: 76px;
 }
 .phone-hole {
   display: flex;
@@ -4490,13 +4523,23 @@ li.go-me {
   gap: 0;
   border: none;
   background: none;
-  padding: 6px 0;
+  padding: 0;
   color: inherit;
+  /* A long press holds your cards up: no scrolling, selecting or callout. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
-/* As big as the screen allows, by its width and its height (a browser's bars take some). */
+/* They turn over quickly: you're waiting to look. */
+.phone-hole .card-inner {
+  transition-duration: 0.18s;
+}
+/* As big as the room allows: the two fanned cards are 5.5em by 4.1em, over the lines under them. */
 .phone-hole .card,
 .phone-hole .card-slot {
-  font-size: clamp(24px, min(12vw, 6vh), 54px);
+  font-size: clamp(24px, min(100cqw / 5.5, (100cqh - var(--under)) / 4.15), 96px);
   margin: 0 -0.12em;
 }
 .phone-card-0 {
@@ -4519,7 +4562,8 @@ li.go-me {
   min-height: 1.3em;
 }
 .phone-hint {
-  font-size: 12px;
+  font-size: 15px;
+  font-weight: 400;
   color: var(--muted);
 }
 .phone-net {
@@ -4630,6 +4674,39 @@ li.go-me {
   font-size: 13px;
   text-align: center;
   animation: pop-in 0.2s ease both;
+}
+/* A small phone: less around the cards, more cards. */
+@media (max-height: 600px) {
+  .phone-cards,
+  .table-screen > .phone-area {
+    gap: 8px;
+  }
+  .phone-band {
+    padding: 8px 14px;
+    gap: 5px;
+  }
+}
+/* A phone on its side: the buttons in a column on the right, under the switch and the menu, and your
+   cards get the full height beside them. */
+@media (max-height: 520px) and (min-aspect-ratio: 1/1) {
+  .table-screen.table-phone {
+    grid-template-columns: minmax(0, 1fr) calc(max(284px, 36vw) + env(safe-area-inset-right));
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .table-phone .phone-head {
+    display: none;
+  }
+  .table-phone .controls {
+    grid-row: 1;
+    grid-column: 2;
+    align-self: end;
+  }
+}
+/* Over the line under your cards, so they don't change size for it. */
+.phone-hand .phone-notice {
+  position: absolute;
+  bottom: 0;
+  background: #183a31;
 }
 .phone-notice-error {
   background: #3a1f20;

@@ -509,6 +509,8 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
     if (!snap.showdown) setConfirmMuck(false);
   }, [snap.showdown]);
   // A phone on its side: the controls are in a column beside the table, so the table is less wide.
+  // A mouse or trackpad, not a touch screen.
+  const desktop = useMediaQuery('(hover: hover) and (pointer: fine)');
   const short = useMediaQuery('(max-height: 520px) and (min-aspect-ratio: 1/1)');
   const wrapRef = useRef<HTMLDivElement>(null);
   const wrap = useElementSize(wrapRef);
@@ -624,8 +626,6 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
 
   const hand = state.hand;
   const complete = hand?.phase === 'COMPLETE';
-  // Bets land over the logo from the seats along the bottom: it fades while they're there.
-  const logoCovered = !portrait && !!hand && !complete && hand.players.some((p) => p && p.streetBet > 0 && layout(p.seat, hero, state.config.maxSeats, portrait, aspect).y > 50);
   const result = complete ? hand.result : null;
   const n = state.config.maxSeats;
   const heroPlayer = state.seats[hero];
@@ -1210,6 +1210,7 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
           )}
           <SettingsMenu
             floating
+            phone={phone}
             info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
             onFair={() => setFairOpen(true)}
             computers={
@@ -1453,7 +1454,7 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
               <div className="table-wood" aria-hidden />
               <div className="table-felt" aria-hidden>
                 <div className="table-line" />
-                <div className={`table-logo ${logoCovered ? 'table-logo-covered' : ''}`}>
+                <div className="table-logo">
                   {/* Drawn, not the ♠ character: its size differs from font to font. */}
                   <svg className="table-logo-spade" viewBox="0 0 100 120">
                     <path d="M50 0C50 0 0 38 0 70c0 17 13 28 28 28 9 0 16-4 20-10-1 12-6 23-15 32h34c-9-9-14-20-15-32 4 6 11 10 20 10 15 0 28-11 28-28C100 38 50 0 50 0Z" />
@@ -1751,6 +1752,28 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
               )}
             </div>
           </div>
+          {/* In the corner outside the table, so it covers nothing on the felt. Once opened it's gone:
+              the explainer stays in the menu. */}
+          {desktop && !settings.fairSeen && (
+            <button
+              className="fair-link"
+              type="button"
+              // Enter and Space press this button, not your hand.
+              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && e.stopPropagation()}
+              onKeyUp={(e) => e.key === ' ' && e.stopPropagation()}
+              onClick={() => {
+                updateSettings({ fairSeen: true });
+                setFairOpen(true);
+              }}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden>
+                <circle cx="8" cy="8" r="6.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <circle cx="8" cy="4.9" r="0.95" fill="currentColor" />
+                <path d="M8 7.4v4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+              How is this fair?
+            </button>
+          )}
         </main>
         )}
 
@@ -1994,6 +2017,8 @@ interface SettingsProps {
   onPlayHere?: () => void;
   /** Phones: a round button floating over the table, and the top bar's items in the menu. */
   floating?: boolean;
+  /** A phone: how your cards are shown is a choice. */
+  phone?: boolean;
   info?: { name: string; sub: string };
   onInvite?: () => void;
   sitOut?: { out: boolean; toggle: () => void };
@@ -2104,7 +2129,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, phone, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   // The controls can move to the right only on a wide screen (a phone on its side already has them there).
   const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
@@ -2200,6 +2225,10 @@ function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere,
           {wide &&
             toggle('Controls on the right', settings.controlsSide === 'right', () =>
               updateSettings({ controlsSide: settings.controlsSide === 'right' ? 'bottom' : 'right' }),
+            )}
+          {phone &&
+            toggle('Tap to show cards', settings.showCards === 'tap', () =>
+              updateSettings({ showCards: settings.showCards === 'tap' ? 'hold' : 'tap' }),
             )}
           {toggle('Sound', settings.sound, () => {
             unlockAudio();

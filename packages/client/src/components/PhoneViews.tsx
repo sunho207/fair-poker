@@ -1,6 +1,7 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { type HandSeat, type LogEntry, type TableState, potTotal } from '@fairpoker/core';
 import { type Fmt, useFmt } from '../format';
+import { useSettings } from '../settings';
 import { CardSlot, PlayingCard } from './PlayingCard';
 
 /**
@@ -97,7 +98,7 @@ interface CardsProps extends CommonProps {
   lastSentence: string | null;
   /** Your net for the night so far (online tables), or null. */
   nightNet: number | null;
-  /** You've turned this hand's cards up. Every hand starts face down, so nobody beside you sees them. */
+  /** You've tapped this hand's cards up (the "Tap to show cards" setting). Every hand starts face down. */
   revealed: boolean;
   onReveal: (up: boolean) => void;
 }
@@ -115,7 +116,21 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
   const cards = hs?.shown ?? hs?.hole ?? null;
   // Cards shown to the whole table are face up here too.
   const open = !!hs?.shown;
-  const hidden = !open && !revealed;
+  const hold = useSettings().showCards === 'hold';
+  // The hand whose cards you're holding up: a new hand needs a new press.
+  const [held, setHeld] = useState<number | null>(null);
+  const hidden = !open && !(hold ? !!hand && held === hand.number : revealed);
+  const press = () => setHeld(hand?.number ?? null);
+  const release = () => setHeld(null);
+  // Leaving the page with a finger down: the release may never arrive.
+  useEffect(() => {
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', release);
+    };
+  }, []);
   const net = over && hand.result ? (hand.result.net[hero] ?? null) : null;
   const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmt(Math.abs(n))}`;
 
@@ -145,12 +160,28 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
   return (
     <section className={`phone-cards ${yourTurn ? 'phone-your-turn' : ''}`} aria-label="Your cards">
       {band}
-      <div className="phone-hand">
+      <div className={`phone-hand ${net !== null && hs ? 'phone-hand-over' : ''}`}>
         <button
           type="button"
           className={`phone-hole ${hs?.folded ? 'phone-hole-folded' : ''}`}
-          onClick={() => onReveal(hidden)}
-          aria-label={hidden ? 'Show your cards' : 'Hide your cards'}
+          {...(hold
+            ? {
+                onPointerDown: (e) => {
+                  // Keep the press while the finger wanders off the cards.
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  press();
+                },
+                onPointerUp: release,
+                onPointerCancel: release,
+                onLostPointerCapture: release,
+                onKeyDown: (e) => (e.key === ' ' || e.key === 'Enter') && press(),
+                onKeyUp: release,
+                onBlur: release,
+                'aria-label': 'Hold to show your cards',
+              }
+            : { onClick: () => onReveal(hidden), 'aria-label': hidden ? 'Show your cards' : 'Hide your cards' })}
+          // No menu or callout on a long press.
+          onContextMenu={(e) => e.preventDefault()}
           disabled={!cards || open}
         >
           {cards && cards.length === 2 ? (
@@ -162,20 +193,29 @@ export function PhoneCards({ state, hero, deadline, turnMs, headline, handName, 
             </>
           )}
         </button>
+        {/* One line: how to see your cards, then what you have. */}
         <div className="phone-hand-name">
-          {hs?.folded ? 'Folded' : hidden && cards ? 'Hidden' : (live || over) && cards ? (handName ?? ' ') : me?.sittingOut ? 'Sitting out' : ' '}
+          {hs?.folded ? (
+            'Folded'
+          ) : !cards ? (
+            me?.sittingOut && 'Sitting out'
+          ) : hidden ? (
+            <span className="phone-hint">{hold ? 'Hold to show' : 'Tap to show'}</span>
+          ) : (
+            (live || over) && handName
+          )}
         </div>
         {net !== null && hs ? (
           <div className={`phone-net ${net > 0 ? 'phone-net-up' : net < 0 ? 'phone-net-down' : ''}`}>
             {signed(net)} <span>this hand</span>
           </div>
-        ) : message ? (
-          // A notice for everyone (or an error) takes the hint's place for a few seconds.
-          <div key={message.id} className={`phone-notice ${message.error ? 'phone-notice-error' : ''}`} role="status">
-            {message.text}
-          </div>
         ) : (
-          cards && !open && <div className="phone-hint">{hidden ? 'Tap to show your cards' : 'Tap your cards to hide them'}</div>
+          message && (
+            // A notice for everyone (or an error) takes that line's place for a few seconds.
+            <div key={message.id} className={`phone-notice ${message.error ? 'phone-notice-error' : ''}`} role="status">
+              {message.text}
+            </div>
+          )
         )}
       </div>
       <div className="phone-figures">
