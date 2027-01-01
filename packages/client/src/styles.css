@@ -506,6 +506,39 @@ input[type='range'] {
   width: min(100cqw, 72cqh);
 }
 
+.table-area {
+  position: relative;
+}
+/* Opens the explainer: quiet, in the corner the table's curve leaves free. */
+.fair-link {
+  position: absolute;
+  right: calc(8px + env(safe-area-inset-right));
+  bottom: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.fair-link svg {
+  width: 14px;
+  height: 14px;
+}
+.fair-link:hover,
+.fair-link:focus-visible {
+  opacity: 1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* ---- A Vegas table: padded leather rail, wooden racetrack, felt -------------------- */
 
 .table-rail,
@@ -575,7 +608,7 @@ input[type='range'] {
   mix-blend-mode: soft-light;
   filter: blur(0.4px);
 }
-/* The table's logo, printed on the felt under the board. */
+/* The table's logo, printed on the felt under the board. Chips and cards lie on top of it. */
 .table-logo {
   position: absolute;
   left: 50%;
@@ -591,11 +624,6 @@ input[type='range'] {
   text-transform: uppercase;
   white-space: nowrap;
   color: rgba(255, 255, 255, 0.07);
-  transition: opacity 0.3s ease;
-}
-/* Bets are on it: only the felt behind them. */
-.table-logo-covered {
-  opacity: 0;
 }
 /* As tall as the capitals, standing on the same line. */
 .table-logo-spade {
@@ -605,10 +633,6 @@ input[type='range'] {
   vertical-align: baseline;
   margin-right: 0.9em;
   fill: rgba(233, 196, 106, 0.16);
-}
-/* On a phone the deck and discards sit under the board, where the logo would go. */
-.portrait .table-logo {
-  display: none;
 }
 /* On a phone the seats sit too close to the rail for a line between their stacks and bets. */
 .portrait .table-line {

@@ -17,13 +17,20 @@ async function tableWithComputer(page: Page) {
   await page.reload();
   await page.getByRole('button', { name: 'Create table' }).click();
   await expect(page.locator('.seat-cpu')).toHaveCount(1, { timeout: 60_000 });
+  // The page keeps the getSnapshot of its last render, so `fill` can't swap in a new one each time:
+  // one function, in place before the game's renders, shows the table `fill` set last.
+  await page.evaluate(() => {
+    const w = window as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const real = w.__fairpoker.getSnapshot.bind(w.__fairpoker);
+    w.__fairpoker.getSnapshot = () => w.__filled ?? real();
+  });
   await page.getByRole('button', { name: 'Start game' }).click();
   await expect(page.getByRole('group', { name: 'Your action' })).toBeVisible({ timeout: 60_000 });
 }
 
 /** Everyone in, with chips and a bet: the table as `n` seats would show it. */
-const fill = (page: Page, n: number, button: number) =>
-  page.evaluate(
+const fill = async (page: Page, n: number, button: number) => {
+  await page.evaluate(
     ([n, button]) => {
       /* eslint-disable @typescript-eslint/no-explicit-any */
       const w = window as any;
@@ -39,12 +46,13 @@ const fill = (page: Page, n: number, button: number) =>
       state.seats = Array.from({ length: n }, (_, i) => ({ ...structuredClone(me), name: `Player ${i}`, stack: 4975 + i * 130 }));
       state.hand.players = Array.from({ length: n }, (_, i) => ({ ...structuredClone(mine), seat: i, folded: false, streetBet: 1475, hole: i === hero ? mine.hole : null, lastAction: { kind: 'raise', amount: 1475 } }));
       state.hand.toAct = (hero + 1) % n;
-      const snap = { ...w.__real, state };
-      f.getSnapshot = () => snap;
+      w.__filled = { ...w.__real, state };
       for (const l of f.listeners) l();
     },
     [n, button] as const,
   );
+  await expect(page.locator('.seat-plate')).toHaveCount(n);
+};
 
 /** Bets over cards, plates, other bets or anyone's chips; and chips over cards. */
 const collisions = (page: Page) =>
@@ -75,9 +83,11 @@ test('bets and chips keep clear of cards and each other in squarish and tall win
         await expect.poll(() => collisions(page), { message: `${n} seats, ${width}×${height}, button ${button}`, timeout: 4000 }).toEqual([]);
       }
     }
-  // Bets reach over the logo, so it's gone while they're there.
+  // The logo is printed on the felt: it stays, under the bets.
   await page.setViewportSize({ width: 1100, height: 1000 });
-  await expect(page.locator('.table-logo')).toHaveCSS('opacity', '0');
+  await expect(page.locator('.table-logo')).toHaveCSS('opacity', '1');
+  await page.setViewportSize({ width: 820, height: 1100 });
+  await expect(page.locator('.table-logo')).toBeVisible();
 });
 
 test('every chip on the table is the same size', async ({ page }) => {
@@ -122,8 +132,7 @@ test('no key plays your hand while "How is this fair?" is open', async ({ page }
       return s.state.hand.log.filter((l) => l.t === 'act' && l.seat === s.hero).length;
     });
   expect(await moves()).toBe(0);
-  await page.getByRole('button', { name: 'Table menu' }).click();
-  await page.getByRole('menuitem', { name: 'How is this fair?' }).click();
+  await page.getByRole('button', { name: 'How is this fair?' }).click();
   const count = page.locator('.fx-count');
   for (const key of ['f', 'c', 'r', 'k', 'b', 'Enter', '5', 'Enter', 's', 'h']) await page.keyboard.press(key);
   // The explainer's own keys work, and Enter and Space press its buttons.
@@ -145,6 +154,8 @@ test('no key plays your hand while "How is this fair?" is open', async ({ page }
   expect(await moves()).toBe(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('.fx')).toHaveCount(0);
+  // Opened once, it leaves the table's corner.
+  await expect(page.locator('.fair-link')).toHaveCount(0);
   // Closed, the keys are the table's again.
   await page.keyboard.press('c');
   await expect.poll(moves).toBe(1);
