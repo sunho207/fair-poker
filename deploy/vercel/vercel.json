@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "",
+  "installCommand": "",
+  "outputDirectory": ".",
+  "rewrites": [
+    { "source": "/", "destination": "https://sunho207.github.io/fair-poker/" },
+    { "source": "/:path*", "destination": "https://sunho207.github.io/fair-poker/:path*" }
+  ]
+}

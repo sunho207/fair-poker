@@ -23,7 +23,9 @@ permissions:
 
 env:
   RELAY: wss://fairpoker-relay.fairpoker-relay.workers.dev
-  SITE: https://sunho207.github.io/fair-poker/
+  SITE: https://poker.myboredgames.com/
+  # Where the files are hosted; SITE passes requests on to it (deploy/vercel).
+  PAGES: https://sunho207.github.io/fair-poker/
 
 jobs:
   build:
@@ -126,10 +128,11 @@ jobs:
           gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" --silent || true
 
       # GitHub Pages takes a minute to build and its cache up to 10 more: try until the site serves it.
-      - name: The site serves exactly this release
+      - name: Both addresses serve exactly this release
         run: |
           for i in $(seq 1 30); do
-            if npm run -s verify -w @fairpoker/verify-cli -- check-deploy "$SITE" --manifest "$PWD/site/manifest.json"; then exit 0; fi
+            if npm run -s verify -w @fairpoker/verify-cli -- check-deploy "$PAGES" --manifest "$PWD/site/manifest.json" &&
+              npm run -s verify -w @fairpoker/verify-cli -- check-deploy "$SITE" --manifest "$PWD/site/manifest.json"; then exit 0; fi
             sleep 30
           done
           echo "::error::the site still doesn't serve release ${{ needs.build.outputs.hash }}"
