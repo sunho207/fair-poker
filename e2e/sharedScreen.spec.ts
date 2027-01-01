@@ -58,9 +58,21 @@ test('a laptop shows the table for two phones: QR to join, Cards and Board on th
   // Each phone sees its own two cards and the numbers it acts on; the shared screen shows nobody's.
   for (const p of [a.page, b.page]) await expect(p.locator('.phone-hole .card:not(.card-slot)')).toHaveCount(2, { timeout: 60_000 });
   await expect(a.page.locator('.phone-figures')).toContainText('Your stack');
-  // Your cards start face down; a tap turns them up, and they stay up after a look at the Board.
+  // Your cards are face down unless you hold them.
   for (const p of [a.page, b.page]) await expect(p.locator('.phone-hole .card-down')).toHaveCount(2);
-  await a.page.getByRole('button', { name: 'Show your cards' }).click();
+  await expect(a.page.locator('.phone-hint')).toHaveText('Hold to show');
+  await expect(a.page.locator('.phone-hand-name')).toHaveText(/^\s*$/);
+  await a.page.getByRole('button', { name: 'Hold to show your cards' }).hover();
+  await a.page.mouse.down();
+  await expect(a.page.locator('.phone-hole .card-down')).toHaveCount(0);
+  await a.page.mouse.up();
+  await expect(a.page.locator('.phone-hole .card-down')).toHaveCount(2);
+  // Or, by choice, a tap turns them up, and they stay up after a look at the Board.
+  await a.page.getByRole('button', { name: 'Table menu' }).click();
+  await a.page.getByRole('menuitemcheckbox', { name: 'Tap to show cards' }).click();
+  await a.page.getByRole('button', { name: 'Table menu' }).click();
+  await expect(a.page.locator('.phone-hint')).toHaveText('Tap to show');
+  await a.page.getByRole('button', { name: 'Show your cards', exact: true }).click();
   await expect(a.page.locator('.phone-hole .card-down')).toHaveCount(0);
   await a.page.getByRole('tab', { name: 'Board' }).click();
   await a.page.getByRole('tab', { name: 'Cards' }).click();

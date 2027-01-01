@@ -1210,6 +1210,7 @@ export function TableScreen({ controller, tableName, onLeave: leaveTable, displa
           )}
           <SettingsMenu
             floating
+            phone={phone}
             info={{ name, sub: practice ? `${blindsLine} · Practice` : blindsLine }}
             onFair={() => setFairOpen(true)}
             computers={
@@ -1994,6 +1995,8 @@ interface SettingsProps {
   onPlayHere?: () => void;
   /** Phones: a round button floating over the table, and the top bar's items in the menu. */
   floating?: boolean;
+  /** A phone: how your cards are shown is a choice. */
+  phone?: boolean;
   info?: { name: string; sub: string };
   onInvite?: () => void;
   sitOut?: { out: boolean; toggle: () => void };
@@ -2104,7 +2107,7 @@ function BlindsEditor({ blinds, onDone }: { blinds: NonNullable<SettingsProps['b
   );
 }
 
-function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
+function SettingsMenu({ floating, phone, info, onFair, computers, onInvite, onPlayHere, sitOut, autoReady, onHistory, onEndGame, dealNow, blinds, practice, onTour, online, onExport, onVerify, heroInHand, onLeave }: SettingsProps) {
   const settings = useSettings();
   // The controls can move to the right only on a wide screen (a phone on its side already has them there).
   const wide = !useMediaQuery('(max-aspect-ratio: 1/1), (max-width: 700px), (max-height: 520px)');
@@ -2200,6 +2203,10 @@ function SettingsMenu({ floating, info, onFair, computers, onInvite, onPlayHere,
           {wide &&
             toggle('Controls on the right', settings.controlsSide === 'right', () =>
               updateSettings({ controlsSide: settings.controlsSide === 'right' ? 'bottom' : 'right' }),
+            )}
+          {phone &&
+            toggle('Tap to show cards', settings.showCards === 'tap', () =>
+              updateSettings({ showCards: settings.showCards === 'tap' ? 'hold' : 'tap' }),
             )}
           {toggle('Sound', settings.sound, () => {
             unlockAudio();

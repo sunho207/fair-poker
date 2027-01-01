@@ -23,10 +23,12 @@ export interface Settings {
   voiceDelay: 0 | 1 | 2 | 3 | 'confirm';
   /** Where your controls go on a wide screen: under the table, or in a column on its right. */
   controlsSide: 'bottom' | 'right';
+  /** On a phone: your cards show only while you hold them, or a tap turns them over. */
+  showCards: 'hold' | 'tap';
 }
 
 const KEY = 'fairpoker.settings';
-const DEFAULTS: Settings = { sound: true, amounts: 'money', showOdds: true, speed: 'normal', sizing: 'value', voice: false, micId: 'default', voiceDelay: 1, controlsSide: 'bottom' };
+const DEFAULTS: Settings = { sound: true, amounts: 'money', showOdds: true, speed: 'normal', sizing: 'value', voice: false, micId: 'default', voiceDelay: 1, controlsSide: 'bottom', showCards: 'hold' };
 
 function load(): Settings {
   try {
@@ -43,6 +45,7 @@ function load(): Settings {
       micId: saved.micId ?? DEFAULTS.micId,
       voiceDelay: saved.voiceDelay ?? DEFAULTS.voiceDelay,
       controlsSide: saved.controlsSide === 'right' ? 'right' : DEFAULTS.controlsSide,
+      showCards: saved.showCards === 'tap' ? 'tap' : DEFAULTS.showCards,
     };
   } catch {
     return DEFAULTS;
