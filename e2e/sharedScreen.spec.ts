@@ -60,8 +60,8 @@ test('a laptop shows the table for two phones: QR to join, Cards and Board on th
   await expect(a.page.locator('.phone-figures')).toContainText('Your stack');
   // Your cards are face down unless you hold them.
   for (const p of [a.page, b.page]) await expect(p.locator('.phone-hole .card-down')).toHaveCount(2);
-  await expect(a.page.locator('.phone-hint')).toHaveText('Hold to show');
-  await expect(a.page.locator('.phone-hand-name')).toHaveText(/^\s*$/);
+  // That's all the line under them says: not what you're holding.
+  await expect(a.page.locator('.phone-hand-name')).toHaveText('Hold to show');
   await a.page.getByRole('button', { name: 'Hold to show your cards' }).hover();
   await a.page.mouse.down();
   await expect(a.page.locator('.phone-hole .card-down')).toHaveCount(0);
