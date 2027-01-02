@@ -1,0 +1,44 @@
+{
+  "format": "fairpoker-release",
+  "v": 1,
+  "commit": "89b3d6da0bd162c3b7352fd9b63e9e964e11e002",
+  "relay": "wss://fairpoker-relay.fairpoker-relay.workers.dev",
+  "releaseUrl": "https://github.com/sunho207/fair-poker/tree/v1.2.3",
+  "files": [
+    {
+      "path": "assets/computer.worker-472z-SzM.js",
+      "bytes": 103887,
+      "sha256": "167115f71f0e9f9c785d7426ab67ef727ceed60d9eb7566bd4bcba969fb6f225"
+    },
+    {
+      "path": "assets/fairpoker_shuffle_bg-k1PAIvd9.wasm",
+      "bytes": 370051,
+      "sha256": "e2da0ffd68a0fe2a329994f7949a279435710787074b5039d374076ded1715f6"
+    },
+    {
+      "path": "assets/index-CGe9C9sj.js",
+      "bytes": 487329,
+      "sha256": "c6291055a08c1b583198002fc25a03979b454d6a997f5a51da599fbd3ee00435"
+    },
+    {
+      "path": "assets/index-IBZmrpnh.css",
+      "bytes": 77283,
+      "sha256": "b2e423a1c4080b82eb16468f06cc9bd59f2050143fc05d4f93f567a7ae4b57e9"
+    },
+    {
+      "path": "assets/shuffle.worker-BBfoab0h.js",
+      "bytes": 14195,
+      "sha256": "c8ca2f2739dcc82b60b178d468f06370b47978b898f2213c27ca8181ddac5719"
+    },
+    {
+      "path": "assets/tap.worklet-DWeKR_Jj.js",
+      "bytes": 389,
+      "sha256": "d5fc72272f38782882791c010129ed1c7f76cfed1d77f21d6e46da90a8db90b0"
+    },
+    {
+      "path": "index.html",
+      "bytes": 1559,
+      "sha256": "f2d9a89a5d7855450c4ce81dca67f8d8e1a820727750d7182e307ac004b5586b"
+    }
+  ]
+}
