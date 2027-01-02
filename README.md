@@ -2,7 +2,7 @@
 
 No-limit Texas hold'em for private tables of friends, where nobody (not the host, not the server, not the site's operator) can see a hidden card, choose the order of the deck, or change what happened. Every card is dealt by mental poker: the players shuffle the deck together, each with a zero-knowledge proof, and a card opens only when every player has supplied their share of its key.
 
-Play at **https://poker.myboredgames.com**: create a table, send the link, play in the browser. No accounts or installs.
+Play at **https://poker.askim.app**: create a table, send the link, play in the browser. No accounts or installs.
 
 ## Contents
 
@@ -213,7 +213,7 @@ The relay checks only structure: valid JSON under 64 KB, the player's signature,
   Scripts, styles, workers and WebAssembly load only from the site itself. Connections go only to the site, the relay and the transcription service.
 - **Build badge:** the lobby and table menu show the version (e.g. *Fair Poker 1.1.0*, from the repository's `package.json`), the commit, the release hash, and when the site was deployed (the server's `Last-Modified` for `manifest.json`, read at run time so the build stays reproducible). The page reports these about itself, so the badge is informational. The real check is below.
 - **Checking a deployment:** `verify-cli check-deploy <site> --manifest <manifest.json or URL>` downloads every file the site serves and compares each with the release manifest. It also flags anything the page loads that the manifest doesn't list.
-- **Hosting:** the site is served by GitHub Pages at `https://sunho207.github.io/fair-poker/`. `https://poker.myboredgames.com` is a Vercel project (`deploy/vercel`) that passes every request on to it, so each release appears at both. Redeploy that project only when its `vercel.json` changes: `vercel deploy --prod` in that folder. A browser keeps its seats and settings per address, so a game should be finished at the address it was started on. The relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
+- **Hosting:** the site is served by GitHub Pages at `https://sunho207.github.io/fair-poker/`. `https://poker.askim.app` is a Vercel project (`deploy/vercel`) that passes every request on to it, so each release appears at both. It drops cookies on the way: the other askim.app sites share a sign-in cookie, which GitHub must not receive. (The address before 1.2.3, `https://poker.myboredgames.com`, is retired and redirects there.) Redeploy that project only when its `vercel.json` changes: `vercel deploy --prod` in that folder. A browser keeps its seats and settings per address, so a game should be finished at the address it was started on. The relay is a Cloudflare Worker (`wrangler deploy` in `packages/relay`; allowed origins in `wrangler.toml`).
 - **Releasing** (`.github/workflows/release.yml`): bump the version in a PR, then push an annotated tag on main (`git tag -a v1.2.3 -m "Fair Poker 1.2.3" -m "- what changed"`). The workflow checks that the tag matches every `package.json` and that CI passed on that commit, builds the release, and waits for the owner's approval (the `production` environment, which only `v*` tags may deploy to). Then it deploys the relay, publishes the site to `gh-pages`, runs `check-deploy` until both addresses serve exactly that release, and creates a GitHub release with the notes, the release hash and `manifest.json`.
 
 ## Voice commands

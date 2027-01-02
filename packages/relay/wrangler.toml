@@ -13,9 +13,10 @@ tag = "v1"
 new_sqlite_classes = ["TableRoom"]
 
 # The web origins allowed to connect (comma-separated); localhost is always allowed (a self-served
-# release bundle).
+# release bundle). poker.myboredgames.com is retired: it stays here for tables still open there, and can go
+# in a later release.
 [vars]
-ALLOWED_ORIGINS = "https://poker.myboredgames.com,https://sunho207.github.io"
+ALLOWED_ORIGINS = "https://poker.askim.app,https://poker.myboredgames.com,https://sunho207.github.io"
 
 # Voice commands: ElevenLabs tokens per visitor (by IP) per minute. The API key is a secret:
 #   wrangler secret put ELEVENLABS_API_KEY
@@ -48,7 +49,7 @@ bucket_name = "fairpoker-prod"
 name = "fairpoker-relay-development"
 
 [env.development.vars]
-ALLOWED_ORIGINS = "https://poker.myboredgames.com,https://sunho207.github.io"
+ALLOWED_ORIGINS = "https://poker.askim.app,https://poker.myboredgames.com,https://sunho207.github.io"
 
 [[env.development.durable_objects.bindings]]
 name = "TABLES"

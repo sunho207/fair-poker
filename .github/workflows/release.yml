@@ -23,7 +23,7 @@ permissions:
 
 env:
   RELAY: wss://fairpoker-relay.fairpoker-relay.workers.dev
-  SITE: https://poker.myboredgames.com/
+  SITE: https://poker.askim.app/
   # Where the files are hosted; SITE passes requests on to it (deploy/vercel).
   PAGES: https://sunho207.github.io/fair-poker/
 
