@@ -4,8 +4,11 @@
   "buildCommand": "",
   "installCommand": "",
   "outputDirectory": ".",
-  "rewrites": [
-    { "source": "/", "destination": "https://sunho207.github.io/fair-poker/" },
-    { "source": "/:path*", "destination": "https://sunho207.github.io/fair-poker/:path*" }
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "https://sunho207.github.io/fair-poker/$1",
+      "transforms": [{ "type": "request.headers", "op": "delete", "target": { "key": "cookie" } }]
+    }
   ]
 }
